@@ -4,7 +4,7 @@ import { getCustomerProfile, logoutCustomer, updateCustomerProfile } from "../co
 import { deleteCustomerAvatar, getCustomerAvatar, updateCustomerAvatar } from "../controllers/customerAvatarController.js";
 import { handleAvatarUpload } from "../middleware/handleAvatarUpload.js";
 import { authenticateUser } from "../middleware/authmiddleware.js";
-import { previewBooking } from "../controllers/bookingController.js";
+import { createBooking, previewBooking } from "../controllers/bookingController.js";
 
 
 
@@ -23,5 +23,6 @@ router.delete("/deleteAvatar", authenticateUser, deleteCustomerAvatar)
 
 
 router.post("/bookings/preview", authenticateUser, previewBooking);
+router.post("/bookings", authenticateUser, createBooking);
 
 export default router;

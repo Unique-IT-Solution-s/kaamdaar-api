@@ -177,18 +177,30 @@ const bookingPricingSchema = new mongoose.Schema(
       type: Number,
       required: true,
       min: 1,
+      validate: {
+        validator: Number.isSafeInteger,
+        message: "Quantity must be a positive integer.",
+      },
     },
 
     unit_price: {
       type: Number,
       required: true,
       min: 1,
+      validate: {
+        validator: Number.isSafeInteger,
+        message: "Unit price must be an integer in paise.",
+      },
     },
 
     subtotal: {
       type: Number,
       required: true,
       min: 1,
+      validate: {
+        validator: Number.isSafeInteger,
+        message: "Subtotal must be an integer in paise.",
+      },
     },
   },
   { _id: false },
@@ -441,6 +453,16 @@ const bookingSchema = new mongoose.Schema(
     scheduled_at: {
       type: Date,
       default: null,
+      validate: {
+        validator: function (value) {
+          if (this.booking_type === "INSTANT") {
+            return value === null || value === undefined;
+          }
+
+          return value instanceof Date && !Number.isNaN(value.getTime());
+        },
+        message: "scheduled_at is required for scheduled bookings.",
+      },
     },
 
     timezone: {
