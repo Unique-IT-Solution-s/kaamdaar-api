@@ -613,29 +613,39 @@ const generateBookingNumber = () => {
 };
 
 const validateSchedule = (bookingType, scheduledAt) => {
-  if (bookingType === "INSTANT") {
-    if (
-      scheduledAt !== null &&
-      scheduledAt !== undefined &&
-      scheduledAt !== ""
-    ) {
-      return {
-        valid: false,
-        message: "scheduled_at must not be provided for instant bookings.",
-      };
-    }
-    return { valid: true, date: null };
-  }
+  // STEP 1: Validate booking type
 
-  if (bookingType !== "SCHEDULED") {
+  if (!["INSTANT", "SCHEDULED"].includes(bookingType)) {
     return {
       valid: false,
       message: "booking_type must be INSTANT or SCHEDULED.",
     };
   }
 
+  // STEP 2: INSTANT booking
+
+  if (bookingType === "INSTANT") {
+    if (
+      scheduledAt !== undefined &&
+      scheduledAt !== null &&
+      scheduledAt !== ""
+    ) {
+      return {
+        valid: false,
+        message: "scheduled_at must not be provided for INSTANT bookings.",
+      };
+    }
+
+    return {
+      valid: true,
+      date: null,
+    };
+  }
+
+  // STEP 3: SCHEDULED booking requires scheduled_at
+
   if (
-    typeof scheduledAt !== String ||
+    typeof scheduledAt !== "string" ||
     !/(Z|[+-]\d{2}:\d{2})$/.test(scheduledAt)
   ) {
     return {
@@ -644,50 +654,67 @@ const validateSchedule = (bookingType, scheduledAt) => {
     };
   }
 
-  const date = new Date(scheduledAt);
+  // STEP 4: Parse date
 
-  if (Number.isNaN(date.getTime())) {
+  const scheduledDate = new Date(scheduledAt);
+
+  if (Number.isNaN(scheduledDate.getTime())) {
     return {
       valid: false,
-      message: "Invalid scheduled_at time.",
+      message: "Invalid scheduled_at date.",
     };
   }
 
-  const now = new Date();
-  const maxDate = new Date(
-    date.getTime() + MAX_SCHEDULE_DAYS * 24 * 60 * 60 * 1000,
-  );
+  // STEP 5: Validate future date
 
-  if (date <= now) {
+  const now = Date.now();
+  const scheduledTime = scheduledDate.getTime();
+
+  if (scheduledTime <= now) {
     return {
       valid: false,
-      message: "Scheduled time must be in the future.",
+      message: "Scheduled date and time must be in the future.",
     };
   }
 
-  if (date > maxDate) {
+  // STEP 6: Validate maximum 7-day limit
+
+  const MAX_SCHEDULE_DAYS = 7;
+  const maxAllowedTime = now + MAX_SCHEDULE_DAYS * 24 * 60 * 60 * 1000;
+
+  if (scheduledTime > maxAllowedTime) {
     return {
       valid: false,
-      message: "Bookings can only be scheduled within the next 7 days.",
+      message: "Scheduled bookings are allowed only within the next 7 days.",
     };
   }
 
-  // The booking time is interpreted in Asia/Kolkata.
-  // Validate the time entered by the customer is on a 30-minute interval.
-  const timeMatch = scheduledAt.match(/T\d{2}:(\d{2})/);
-  const minute = timeMatch ? Number(timeMatch[1]) : -1;
+  // STEP 7: Validate 30-minute intervals
 
-  if (![o, 30].includes(minute)) {
+  const minutes = scheduledDate.getMinutes();
+  const seconds = scheduledDate.getSeconds();
+  const milliseconds = scheduledDate.getMilliseconds();
+
+  if (minutes % 30 !== 0 || seconds !== 0 || milliseconds !== 0) {
     return {
       valid: false,
-      message: "Scheduled bookings must use 30-minute intervals.",
+      message: "Scheduled time must be in 30-minute intervals.",
     };
   }
 
-  return { valid: true, date };
+  return {
+    valid: true,
+    date: scheduledDate,
+  };
 };
 
-const createAddressSnapshot = ({ address, city, state, country, customer }) => ({
+const createAddressSnapshot = ({
+  address,
+  city,
+  state,
+  country,
+  customer,
+}) => ({
   label: address.label,
   recipient_name: customer.name || null,
   recipient_mobile: customer.mobile || null,
@@ -711,61 +738,79 @@ const createAddressSnapshot = ({ address, city, state, country, customer }) => (
 });
 
 const validateNewAddress = (address) => {
-  if (!address || typeof address !== "object" || !Array.isArray(address)) {
-    return "A valid Address object must be required.";
+  // STEP 1: Validate address object
+  if (!address || typeof address !== "object" || Array.isArray(address)) {
+    return "A valid Address object is required.";
   }
 
+  // STEP 2: Validate address label
   if (!["HOME", "OFFICE", "OTHER"].includes(address.label)) {
     return "Address label must be HOME, OFFICE or OTHER.";
   }
 
+  // STEP 3: Validate address line 1
   if (
-    typeof address.address_line1 !== String ||
+    typeof address.address_line1 !== "string" ||
     !address.address_line1.trim()
   ) {
     return "address_line1 is required.";
   }
 
-  if (!isValidId(address.city_id)) {
-    return "A Valid city_id Is requires";
+  if (address.address_line1.trim().length > 150) {
+    return "address_line1 cannot exceed 150 characters.";
   }
 
+  // STEP 4: Validate address line 2
   if (
-    typeof address.postal_code !== String ||
-    !/^$[1-9][0-9]{5}/.test(address.postal_code.trim())
+    address.address_line2 !== undefined &&
+    address.address_line2 !== null &&
+    (typeof address.address_line2 !== "string" ||
+      address.address_line2.trim().length > 150)
+  ) {
+    return "address_line2 must be a string up to 150 characters.";
+  }
+
+  // STEP 5: Validate landmark
+  if (
+    address.landmark !== undefined &&
+    address.landmark !== null &&
+    (typeof address.landmark !== "string" ||
+      address.landmark.trim().length > 100)
+  ) {
+    return "landmark must be a string up to 100 characters.";
+  }
+
+  // STEP 6: Validate city ID
+  if (!isValidId(address.city_id)) {
+    return "A valid city_id is required.";
+  }
+
+  // STEP 7: Validate postal code
+  if (
+    typeof address.postal_code !== "string" ||
+    !/^[1-9][0-9]{5}$/.test(address.postal_code.trim())
   ) {
     return "A valid 6-digit Indian postal code is required.";
   }
 
+  // STEP 8: Validate latitude
   if (
-    address.latitude !== Number ||
+    typeof address.latitude !== "number" ||
     !Number.isFinite(address.latitude) ||
     address.latitude < -90 ||
     address.latitude > 90
   ) {
-    return "A valid latitue is required.";
+    return "A valid latitude is required.";
   }
+
+  // STEP 9: Validate longitude
   if (
-    address.longitude !== Number ||
+    typeof address.longitude !== "number" ||
     !Number.isFinite(address.longitude) ||
     address.longitude < -180 ||
     address.longitude > 180
   ) {
     return "A valid longitude is required.";
-  }
-
-  if (address.address_line1.trim().length > 150) {
-    return "address_line1 can not exceed 150 characters";
-  }
-  if (
-    address.address_line2 &&
-    String(address.address_line2).trim().length > 150
-  ) {
-    return "address_line2 can not exceed 150 Charachers";
-  }
-
-  if (address.landmark && String(address.landmark).trim().length > 100) {
-    return "landmark cannot exceed 100 characters.";
   }
 
   return null;
@@ -869,6 +914,12 @@ export const createBooking = async (req, res) => {
       });
     }
 
+    // console.log("Received address:", address);
+    // console.log("Address type:", typeof address);
+    // console.log(
+    //   "Is address an object:",
+    //   address !== null && typeof address === "object",
+    // );
     if (address) {
       const addressError = validateNewAddress(address);
 
@@ -984,8 +1035,11 @@ export const createBooking = async (req, res) => {
 
       let selectedAddress;
       let selectedAddressId = null;
+      let addressSaved = false;
 
+      // =========================================
       // CASE 1: EXISTING SAVED ADDRESS
+      // =========================================
 
       if (address_id) {
         selectedAddress = await CustomerAddress.findOne({
@@ -1000,9 +1054,12 @@ export const createBooking = async (req, res) => {
         }
 
         selectedAddressId = selectedAddress._id;
+        addressSaved = true;
       }
 
+      // =========================================
       // CASE 2: NEW ADDRESS
+      // =========================================
       else {
         selectedAddress = {
           label: address.label,
@@ -1016,29 +1073,36 @@ export const createBooking = async (req, res) => {
           is_default: false,
         };
 
-        // Save new address only when requested.
+        // Save only when customer requests it.
 
         if (save_address) {
           const savedAddressCount = await CustomerAddress.countDocuments({
             customer_id: customerProfile._id,
           }).session(session);
 
-          if (savedAddressCount >= MAX_SAVED_ADDRESSES) {
-            throw new Error("ADDRESS_LIMIT_REACHED");
+          // Check maximum saved address limit.
+
+          if (savedAddressCount < MAX_SAVED_ADDRESSES) {
+            const [newAddress] = await CustomerAddress.create(
+              [
+                {
+                  ...selectedAddress,
+                  customer_id: customerProfile._id,
+                },
+              ],
+              { session },
+            );
+
+            selectedAddressId = newAddress._id;
+            selectedAddress = newAddress.toObject();
+            addressSaved = true;
           }
 
-          const [newAddress] = await CustomerAddress.create(
-            [
-              {
-                ...selectedAddress,
-                customer_id: customerProfile._id,
-              },
-            ],
-            { session },
-          );
-
-          selectedAddressId = newAddress._id;
-          selectedAddress = newAddress.toObject();
+          // If limit is reached:
+          // Do not save the address.
+          // Keep selectedAddress for the booking snapshot.
+          // selectedAddressId remains null.
+          // addressSaved remains false.
         }
       }
 
@@ -1282,7 +1346,6 @@ export const createBooking = async (req, res) => {
       };
     });
 
-
     // STEP 20: RETURN SUCCESS AFTER COMMIT
     // =========================================
 
@@ -1317,6 +1380,11 @@ export const createBooking = async (req, res) => {
         },
 
         address_id: booking.address_id,
+        address_saved: addressSaved,
+        address_message:
+          save_address && !addressSaved && !address_id
+            ? "You have reached the maximum limit of 5 saved addresses. This address was used for your booking but was not saved."
+            : null,
         address: booking.address_snapshot,
 
         pricing: {
@@ -1353,7 +1421,7 @@ export const createBooking = async (req, res) => {
 
       ADDRESS_NOT_FOUND: [404, "Saved address not found for this customer."],
 
-      ADDRESS_LIMIT_REACHED: [400, "You can save a maximum of 5 addresses."],
+      //   ADDRESS_LIMIT_REACHED: [400, "You can save a maximum of 5 addresses."],
 
       CITY_NOT_FOUND: [400, "Selected city is not active or does not exist."],
 
@@ -1436,5 +1504,453 @@ export const createBooking = async (req, res) => {
     });
   } finally {
     await session.endSession();
+  }
+};
+
+export const getBookingDetails = async (req, res) => {
+  try {
+    const customerId = req.user?.id;
+    if (!customerId || !mongoose.isValidObjectId(customerId)) {
+      return res.status(401).json({
+        success: false,
+        message: "Valid Customer Authentication is required",
+      });
+    }
+
+    const { bookingId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(bookingId)) {
+      return res.status(400).json({
+        success: false,
+        message: "A Valid Booking id is required",
+      });
+    }
+
+    const booking = await Booking.findOne({
+      _id: bookingId,
+      customer_id: customerId,
+    })
+      .populate({
+        path: "provider_id",
+        select: "name mobile profile_image user_type",
+      })
+      .populate({
+        path: "customer_id",
+        select: "name mobile",
+      })
+      .lean();
+
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        message: "No booking found",
+      });
+    }
+
+    // STEP 4: FORMAT PROVIDER DETAILS
+    // =========================================
+
+    let provider = null;
+
+    if (booking.provider_id) {
+      provider = {
+        provider_id: booking.provider_id._id,
+        name: booking.provider_id.name,
+        mobile: booking.provider_id.mobile,
+        profile_image: booking.provider_id.profile_image?.url || null,
+      };
+    }
+
+    // STEP 5: FORMAT STATUS HISTORY
+    // =========================================
+
+    const statusHistory = (booking.status_history || [])
+      .map((item) => ({
+        status: item.status,
+        changed_by_role: item.changed_by_role,
+        note: item.note,
+        changed_at: item.changed_at,
+      }))
+      .sort((a, b) => new Date(a.changed_at) - new Date(b.changed_at));
+
+    const bookingDetails = {
+      booking_id: booking._id,
+      booking_number: booking.booking_number,
+
+      customer_id: booking.customer_id,
+
+      provider,
+
+      service: {
+        category_id: booking.category_id,
+        service_id: booking.service_id,
+        sub_service_id: booking.sub_service_id,
+
+        category_name: booking.service_snapshot?.category_name,
+
+        service_name: booking.service_snapshot?.service_name,
+
+        subservice_name: booking.sub_service_snapshot?.subservice_name,
+
+        estimated_duration_minutes:
+          booking.sub_service_snapshot?.estimated_duration_minutes,
+      },
+
+      address_id: booking.address_id,
+      address: booking.address_snapshot,
+
+      booking_type: booking.booking_type,
+      scheduled_at: booking.scheduled_at,
+      timezone: booking.timezone,
+
+      booking_status: booking.booking_status,
+
+      pricing: booking.pricing,
+
+      payment: {
+        payment_status: booking.payment_status,
+        payment_id: booking.payment_id,
+      },
+
+      special_instructions: booking.special_instructions,
+
+      status_history: statusHistory,
+
+      cancellation: booking.cancellation,
+
+      timestamps: {
+        created_at: booking.created_at,
+        updated_at: booking.updated_at,
+        confirmed_at: booking.confirmed_at,
+        started_at: booking.started_at,
+        completed_at: booking.completed_at,
+        cancelled_at: booking.cancelled_at,
+      },
+    };
+
+    return res.status(200).json({
+      success: true,
+      message: "Booking details fetched successfully.",
+      data: bookingDetails,
+    });
+  } catch (error) {
+    console.error("Get Booking Details Error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to fetch booking details. Please try again.",
+    });
+  }
+};
+
+export const getCustomerBookingHistory = async (req, res) => {
+  try {
+    const customerId = req.user?.id;
+    if (!customerId || !mongoose.Types.ObjectId.isValid(customerId)) {
+      return res.status(401).json({
+        success: false,
+        message: "A valid customer authentication s required.",
+      });
+    }
+
+    const { page = 1, limit = 10, booking_status, booking_type } = req.query;
+
+    const currentPage = Number(page);
+    const pageLimit = Number(limit);
+
+    if (
+      !Number.isInteger(currentPage) ||
+      currentPage < 1 ||
+      !Number.isInteger(pageLimit) ||
+      pageLimit < 1 ||
+      pageLimit > 100
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Pagination parameters",
+      });
+    }
+
+    const allowedStatuses = [
+      "SEARCHING_PROVIDER",
+      "CONFIRMED",
+      "IN_PROGRESS",
+      "COMPLETED",
+      "CANCELLED",
+      "NO_PROVIDER_FOUND",
+    ];
+
+    if (booking_status && !allowedStatuses.includes(booking_status)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid. booking status ",
+      });
+    }
+
+    const allowedTypes = ["INSTANT", "SCHEDULED"];
+
+    if (booking_type && !allowedTypes.includes(booking_type)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid booking type.",
+      });
+    }
+
+    const filter = {
+      customer_id: customerId,
+    };
+
+    if (booking_status) {
+      filter.booking_status = booking_status;
+    }
+    if (booking_type) {
+      filter.booking_type = booking_type;
+    }
+
+    const skip = (currentPage - 1) * pageLimit;
+
+    const [bookings, totalBookings] = await Promise.all([
+      Booking.find(filter)
+        .select(
+          [
+            "booking_number",
+            "provider_id",
+            "service_snapshot",
+            "sub_service_snapshot",
+            "address_snapshot",
+            "booking_type",
+            "scheduled_at",
+            "timezone",
+            "booking_status",
+            "pricing",
+            "payment_status",
+            "special_instructions",
+            "created_at",
+            "updated_at",
+            "confirmed_at",
+            "started_at",
+            "completed_at",
+            "cancelled_at",
+          ].join(" "),
+        )
+        .populate({
+          path: "provider_id",
+          select: "name profile_image",
+        })
+        .sort({ created_at: -1, _id: -1 })
+        .skip(skip)
+        .limit(pageLimit)
+        .lean(),
+
+      Booking.countDocuments(filter),
+    ]);
+
+    // STEP : Format booking Card
+    const formattedBookings = bookings.map((booking) => ({
+      booking_id: booking._id,
+      booking_number: booking.booking_number,
+
+      provider: booking.provider_id
+        ? {
+            provider_id: booking.provider_id._id,
+            name: booking.provider_id.name,
+            profile_image: booking.provider_id.profile_image?.url || null,
+          }
+        : null,
+
+      service: {
+        category_name: booking.service_snapshot?.category_name,
+        service_name: booking.service_snapshot?.service_name,
+        subservice_name: booking.sub_service_snapshot?.subservice_name,
+        estimated_duration_minutes:
+          booking.sub_service_snapshot?.estimated_duration_minutes,
+      },
+
+      address: booking.address_snapshot,
+
+      booking_type: booking.booking_type,
+      scheduled_at: booking.scheduled_at,
+      timezone: booking.timezone,
+      booking_status: booking.booking_status,
+
+      pricing: booking.pricing,
+
+      payment_status: booking.payment_status,
+
+      timestamps: {
+        created_at: booking.created_at,
+        confirmed_at: booking.confirmed_at,
+        started_at: booking.started_at,
+        completed_at: booking.completed_at,
+        cancelled_at: booking.cancelled_at,
+      },
+    }));
+
+    //STEP : ... Calculate pagination metadata
+
+    const totalPages = Math.ceil(totalBookings / pageLimit);
+
+    return res.status(200).json({
+      success: true,
+      message: "Booking history fetched successfully.",
+      data: {
+        bookings: formattedBookings,
+        pagination: {
+          current_page: currentPage,
+          limit: pageLimit,
+          total_bookings: totalBookings,
+          total_pages: totalPages,
+          has_next_page: currentPage < totalPages,
+          has_previous_page: currentPage > 1,
+        },
+      },
+    });
+  } catch (error) {
+    console.error("Get Customer Booking History Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to fetch booking history. Please try again.",
+    });
+  }
+};
+
+export const cancelCustomerBooking = async (req, res) => {
+  try {
+    const customerId = req.user?.id;
+    if (!customerId || !mongoose.Types.ObjectId.isValid(customerId)) {
+      return res.status(401).json({
+        success: false,
+        message: "A valid customer Authentication is required",
+      });
+    }
+
+    const { bookingId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(bookingId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid booking Id",
+      });
+    }
+
+    const { cancellation_reason, note } = req.body;
+    if (
+      typeof cancellation_reason !== "string" ||
+      !cancellation_reason.trim()
+    ) {
+      return res.status(400).json({
+        succes: false,
+        message: "Cancellation reason is required",
+      });
+    }
+    if (cancellation_reason.length > 100) {
+      return res.status(400).json({
+        success: false,
+        message: "Cancellation reason can not exceed 100 characters.",
+      });
+    }
+
+    if (
+      note !== null &&
+      note !== undefined &&
+      (typeof note !== "string" || note.trim().length > 500)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Cancellation note must be a string of up to 500 characters.",
+      });
+    }
+
+    const cancelledAt = new Date();
+    const cancellationNote = note?.trim() || null;
+
+    const statusNote = cancellationNote
+      ? `Customer cancelled booking. Reason: ${cancellation_reason.trim()}. Note: ${cancellationNote}`
+      : `Customer cancelled booking. Reason: ${cancellation_reason.trim()}`;
+
+    //STEP ::: Atomically cancel the booking
+    const cancelledBooking = await Booking.findOneAndUpdate(
+      {
+        _id: bookingId,
+        customer_id: customerId,
+        booking_status: "SEARCHING_PROVIDER",
+        provider_id: null,
+      },
+      {
+        $set: {
+          booking_status: "CANCELLED",
+          cancelled_at: cancelledAt,
+
+          cancellation: {
+            cancelled_by: "CUSTOMER",
+            cancelled_by_user_id: customerId,
+            cancellation_reason: cancellation_reason.trim(),
+            cancellation_note: cancellationNote,
+            cancellation_fee: 0,
+            cancelled_at: cancelledAt,
+          },
+        },
+
+        $push: {
+          status_history: {
+            status: "CANCELLED",
+            changed_by: customerId,
+            changed_by_role: "CUSTOMER",
+            note: statusNote,
+            changed_at: cancelledAt,
+          },
+        },
+      },
+      {
+        returnDocument: "after",
+      },
+    ).lean();
+
+    if (!cancelledBooking) {
+      const existingBooking = await Booking.findOne({
+        _id: bookingId,
+        customer_id: customerId,
+      })
+        .select("_id booking_status provider_id")
+        .lean();
+
+      if (!existingBooking) {
+        return res.status(404).json({
+          success: false,
+          message: "Booking not found.",
+        });
+      }
+
+      if (existingBooking.provider_id) {
+        return res.status(400).json({
+          success: false,
+          message:
+            "You cannot cancel this booking because a provider has already been assigned.",
+        });
+      }
+
+      return res.status(400).json({
+        success: false,
+        message: `This booking cannot be cancelled because its current status is ${existingBooking.booking_status}.`,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Booking cancelled successfully.",
+      data: {
+        booking_id: cancelledBooking._id,
+        booking_number: cancelledBooking.booking_number,
+        booking_status: cancelledBooking.booking_status,
+        cancellation: cancelledBooking.cancellation,
+        cancelled_at: cancelledBooking.cancelled_at,
+      },
+    });
+  } catch (error) {
+    console.error("Cancel Customer Booking Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to cancel booking. Please try again.",
+    });
   }
 };
