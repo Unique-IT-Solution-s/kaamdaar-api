@@ -49,10 +49,10 @@ export const getCustomerProfile = async (req, res) => {
     const customer = await User.findOne({
       _id: userId,
       user_type: "CUSTOMER",
-      is_active: true,
+      account_status : "ACTIVE",
     })
       .select(
-        "name email mobile user_type mobile_verified email_verified is_active profile_completed profile_image language createdAt updatedAt"
+        "name email mobile user_type mobile_verified email_verified account_status profile_completed profile_image language createdAt updatedAt"
       )
       .lean();
 
@@ -342,7 +342,7 @@ export const updateCustomerProfile = async (req, res) => {
       const customer = await User.findOne({
         _id: userId,
         user_type: "CUSTOMER",
-        is_active: true,
+        account_status : "ACTIVE" ,
       }).session(mongoSession);
 
       if (!customer) {

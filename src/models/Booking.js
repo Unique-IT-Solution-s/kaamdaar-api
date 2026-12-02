@@ -343,6 +343,45 @@ const cancellationSchema = new mongoose.Schema(
 );
 
 /* =========================================
+   BOOKING RESCHEDULING 
+========================================= */
+
+const rescheduleHistorySchema = new mongoose.Schema(
+  {
+    previous_scheduled_at: {
+      type: Date,
+      required: true,
+    },
+
+    new_scheduled_at: {
+      type: Date,
+      required: true,
+    },
+
+    rescheduled_by: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+
+    rescheduled_at: {
+      type: Date,
+      default: Date.now,
+    },
+
+    reason: {
+      type: String,
+      trim: true,
+      maxlength: 500,
+      default: null,
+    },
+  },
+  {
+    _id: false,
+  },
+);
+
+/* =========================================
    6. BOOKING MAIN SCHEMA
 ========================================= */
 
@@ -589,6 +628,14 @@ const bookingSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       default: null,
+    },
+
+    // -------------------------------------
+    // o. RESCHEDULING Booking
+    // -------------------------------------
+    reschedule_history: {
+      type: [rescheduleHistorySchema],
+      default: [],
     },
   },
   {

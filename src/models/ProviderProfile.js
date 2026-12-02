@@ -393,6 +393,12 @@ const providerProfileSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+
+    active_booking_id: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Booking",
+      default: null,
+    },
   },
 
   {

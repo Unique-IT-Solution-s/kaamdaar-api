@@ -785,7 +785,7 @@ export const verifyOtpController = async (req, res) => {
 
     if (user) {
       // Allow only these user types through this web login API.
-      const allowedUserTypes = ["CUSTOMER", "ADMIN", "SUPER_ADMIN"];
+      const allowedUserTypes = ["CUSTOMER", "ADMIN", "PROVIDER","SUPER_ADMIN"];
 
       if (!allowedUserTypes.includes(user.user_type)) {
         return res.status(403).json({

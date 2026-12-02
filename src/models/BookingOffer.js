@@ -9,7 +9,7 @@ const ROUND_RADIUS_MAP = {
   2: 5000,
   3: 7000,
   4: 10000,
-  5: 15000, 
+  5: 15000,
 };
 
 /* =========================================
@@ -89,9 +89,9 @@ const bookingOfferSchema = new mongoose.Schema(
       required: true,
     },
 
-    // -------------------------------------
+    // -----------------------
     // E. OFFER TIMING
-    // -------------------------------------
+    // -----------------------
 
     offered_at: {
       type: Date,
@@ -105,9 +105,11 @@ const bookingOfferSchema = new mongoose.Schema(
       required: true,
       validate: {
         validator: function (value) {
-          return value > this.offered_at;
+          const expectedExpiry = this.offered_at.getTime() + 2 * 60 * 1000;
+
+          return value.getTime() === expectedExpiry;
         },
-        message: "Offer expiry must be after offer creation time.",
+        message: "Booking offers must expire after 2 minutes.",
       },
     },
 
@@ -116,9 +118,9 @@ const bookingOfferSchema = new mongoose.Schema(
       default: null,
     },
 
-    // -------------------------------------
+    // --------------------------
     // F. PROVIDER RESPONSE
-    // -------------------------------------
+    // --------------------------
 
     rejection_reason: {
       type: String,
@@ -134,9 +136,9 @@ const bookingOfferSchema = new mongoose.Schema(
       default: null,
     },
 
-    // -------------------------------------
+    // --------------------------------
     // G. ADMIN / SYSTEM TRACKING
-    // -------------------------------------
+    // --------------------------------
 
     created_by: {
       type: mongoose.Schema.Types.ObjectId,
@@ -153,9 +155,9 @@ const bookingOfferSchema = new mongoose.Schema(
   },
 );
 
-/* =========================================
+/* ==========================
    3. CUSTOM VALIDATION
-========================================= */
+=========================== */
 
 // Ensure each round uses its correct search radius.
 bookingOfferSchema.pre("validate", function () {

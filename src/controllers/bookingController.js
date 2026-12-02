@@ -1817,41 +1817,47 @@ export const getCustomerBookingHistory = async (req, res) => {
 export const cancelCustomerBooking = async (req, res) => {
   try {
     const customerId = req.user?.id;
+
     if (!customerId || !mongoose.Types.ObjectId.isValid(customerId)) {
       return res.status(401).json({
         success: false,
-        message: "A valid customer Authentication is required",
+        message: "A valid customer authentication is required.",
       });
     }
 
     const { bookingId } = req.params;
+
     if (!mongoose.Types.ObjectId.isValid(bookingId)) {
       return res.status(400).json({
         success: false,
-        message: "Invalid booking Id",
+        message: "Invalid booking ID.",
       });
     }
 
-    const { cancellation_reason, note } = req.body;
+    const { cancellation_reason, note } = req.body || {};
+
     if (
       typeof cancellation_reason !== "string" ||
       !cancellation_reason.trim()
     ) {
       return res.status(400).json({
-        succes: false,
-        message: "Cancellation reason is required",
+        success: false,
+        message: "Cancellation reason is required.",
       });
     }
-    if (cancellation_reason.length > 100) {
+
+    const cancellationReason = cancellation_reason.trim();
+
+    if (cancellationReason.length > 100) {
       return res.status(400).json({
         success: false,
-        message: "Cancellation reason can not exceed 100 characters.",
+        message: "Cancellation reason cannot exceed 100 characters.",
       });
     }
 
     if (
-      note !== null &&
       note !== undefined &&
+      note !== null &&
       (typeof note !== "string" || note.trim().length > 500)
     ) {
       return res.status(400).json({
@@ -1860,14 +1866,57 @@ export const cancelCustomerBooking = async (req, res) => {
       });
     }
 
+    // STEP ::: Get current booking state
+    const existingBooking = await Booking.findOne({
+      _id: bookingId,
+      customer_id: customerId,
+    })
+      .select("_id booking_number booking_status provider_id")
+      .lean();
+
+    if (!existingBooking) {
+      return res.status(404).json({
+        success: false,
+        message: "Booking not found.",
+      });
+    }
+
+    // TEMPORARY DEBUG LOG
+    console.log("BOOKING BEFORE CANCELLATION:", {
+      booking_id: existingBooking._id,
+      booking_status: existingBooking.booking_status,
+      provider_id: existingBooking.provider_id,
+    });
+
+    // STEP ::: Check provider assignment
+    if (existingBooking.provider_id) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "You cannot cancel this booking because a provider has already been assigned.",
+      });
+    }
+
+    // STEP ::: Check booking status
+    if (existingBooking.booking_status !== "SEARCHING_PROVIDER") {
+      return res.status(400).json({
+        success: false,
+        message: `This booking cannot be cancelled because its current status is ${existingBooking.booking_status}.`,
+      });
+    }
+
+    // STEP ::: Prepare cancellation information
     const cancelledAt = new Date();
     const cancellationNote = note?.trim() || null;
 
     const statusNote = cancellationNote
-      ? `Customer cancelled booking. Reason: ${cancellation_reason.trim()}. Note: ${cancellationNote}`
-      : `Customer cancelled booking. Reason: ${cancellation_reason.trim()}`;
+      ? `Customer cancelled booking. Reason: ${cancellationReason}. Note: ${cancellationNote}`
+      : `Customer cancelled booking. Reason: ${cancellationReason}`;
 
-    //STEP ::: Atomically cancel the booking
+    // STEP ::: Atomically cancel the booking
+    // This condition is the final protection against provider acceptance
+    // and other booking status changes happening concurrently.
+
     const cancelledBooking = await Booking.findOneAndUpdate(
       {
         _id: bookingId,
@@ -1879,11 +1928,12 @@ export const cancelCustomerBooking = async (req, res) => {
         $set: {
           booking_status: "CANCELLED",
           cancelled_at: cancelledAt,
+          updated_by: customerId,
 
           cancellation: {
             cancelled_by: "CUSTOMER",
             cancelled_by_user_id: customerId,
-            cancellation_reason: cancellation_reason.trim(),
+            cancellation_reason: cancellationReason,
             cancellation_note: cancellationNote,
             cancellation_fee: 0,
             cancelled_at: cancelledAt,
@@ -1901,26 +1951,30 @@ export const cancelCustomerBooking = async (req, res) => {
         },
       },
       {
-        returnDocument: "after",
+        new: true,
+        runValidators: true,
       },
     ).lean();
 
+    // STEP ::: Handle unsuccessful atomic update
     if (!cancelledBooking) {
-      const existingBooking = await Booking.findOne({
+      // Re-fetch latest state because another operation
+      // might have changed the booking after STEP 4.
+      const latestBooking = await Booking.findOne({
         _id: bookingId,
         customer_id: customerId,
       })
         .select("_id booking_status provider_id")
         .lean();
 
-      if (!existingBooking) {
+      if (!latestBooking) {
         return res.status(404).json({
           success: false,
           message: "Booking not found.",
         });
       }
 
-      if (existingBooking.provider_id) {
+      if (latestBooking.provider_id) {
         return res.status(400).json({
           success: false,
           message:
@@ -1930,10 +1984,17 @@ export const cancelCustomerBooking = async (req, res) => {
 
       return res.status(400).json({
         success: false,
-        message: `This booking cannot be cancelled because its current status is ${existingBooking.booking_status}.`,
+        message: `This booking cannot be cancelled because its current status is ${latestBooking.booking_status}.`,
       });
     }
 
+    // STEP 10: Debug successful update
+    console.log("BOOKING CANCELLATION SUCCESS:", {
+      booking_id: cancelledBooking._id,
+      booking_status: cancelledBooking.booking_status,
+    });
+
+    // STEP 11: Return response
     return res.status(200).json({
       success: true,
       message: "Booking cancelled successfully.",
@@ -1951,6 +2012,208 @@ export const cancelCustomerBooking = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Unable to cancel booking. Please try again.",
+    });
+  }
+};
+
+export const rescheduleCustomerBooking = async (req, res) => {
+  try {
+    const customerId = req.user?.id;
+    if (!customerId || !mongoose.Types.ObjectId.isValid(customerId)) {
+      return res.status(401).json({
+        success: false,
+        message: "A Valid Customer authentication is required",
+      });
+    }
+
+    const { bookingId } = req.params;
+    if (!mongoose.isValidObjectId(bookingId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Booking Id",
+      });
+    }
+
+    const { scheduled_at, reason } = req.body || {};
+
+    if (
+      reason !== null &&
+      reason !== undefined &&
+      (typeof reason !== "string" || reason.trim().length > 500)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Rescheduling reason must be  String of up to 500 characters.",
+      });
+    }
+
+    if (typeof scheduled_at !== "string" || !scheduled_at.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: "A new scheduled date and time is required.",
+      });
+    }
+
+    const scheduleValidation = validateSchedule("SCHEDULED", scheduled_at);
+    if (!scheduleValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message:
+          scheduleValidation.message || "Invalid scheduled date or time.",
+      });
+    }
+
+    const newScheduledAt = scheduleValidation.date;
+    const rescheduleReason = reason?.trim() || null;
+
+    const existingBooking = await Booking.findOne({
+      _id: bookingId,
+      customer_id: customerId,
+    })
+      .select(
+        "_id booking_number booking_type booking_status provider_id scheduled_at",
+      )
+      .lean();
+
+    if (!existingBooking) {
+      return res.status(404).json({
+        success: false,
+        message: "Booking not found",
+      });
+    }
+
+    if (existingBooking.booking_type !== "SCHEDULED") {
+      return res.status(400).json({
+        success: false,
+        message: "Only scheduled bookings can be rescheduled.",
+      });
+    }
+
+    if (existingBooking.provider_id) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "This Booking isn't reScheduled because a provider is already assigned in this booking",
+      });
+    }
+
+    if (existingBooking.booking_status !== "SEARCHING_PROVIDER") {
+      return res.status(400).json({
+        success: false,
+        message: `This Booking isn't reScheduled because its current status is ${existingBooking.booking_status}.`,
+      });
+    }
+
+    if (
+      new Date(existingBooking.scheduled_at).getTime() ===
+      newScheduledAt.getTime()
+    ) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "The new scheduled date and time must be different from the current schedule.",
+      });
+    }
+
+    const rescheduledAt = new Date();
+
+    const updatedBooking = await Booking.findOneAndUpdate(
+      {
+        _id: bookingId,
+        customer_id: customerId,
+        booking_type: "SCHEDULED",
+        booking_status: "SEARCHING_PROVIDER",
+        provider_id: null,
+
+        // Protect against another reschedule happening
+        // after the initial booking was fetched.
+        scheduled_at: existingBooking.scheduled_at,
+      },
+      {
+        $set: {
+          scheduled_at: newScheduledAt,
+          updated_by: customerId,
+        },
+        $push: {
+          reschedule_history: {
+            previous_scheduled_at: existingBooking.scheduled_at,
+            new_scheduled_at: newScheduledAt,
+            rescheduled_by: customerId,
+            rescheduled_at: rescheduledAt,
+            reason: rescheduleReason,
+          },
+        },
+      },
+      {
+        returnDocument: "after",
+      },
+    ).lean();
+
+    if (!updatedBooking) {
+      const latestBooking = await Booking.findOne({
+        _id: bookingId,
+        customer_id: customerId,
+      })
+        .select("booking_type booking_status provider_id scheduled_at")
+        .lean();
+
+      if (!latestBooking) {
+        return res.status(404).json({
+          success: false,
+          message: "Booking not found.",
+        });
+      }
+
+      if (latestBooking.provider_id) {
+        return res.status(400).json({
+          success: false,
+          message:
+            "This booking cannot be rescheduled because a provider has already been assigned.",
+        });
+      }
+
+      if (
+        latestBooking.booking_type !== "SCHEDULED" ||
+        latestBooking.booking_status !== "SEARCHING_PROVIDER"
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "This booking is no longer eligible for rescheduling.",
+        });
+      }
+
+      return res.status(409).json({
+        success: false,
+        message:
+          "The booking was changed by another request. Please refresh and try again.",
+      });
+    }
+
+    const latestReschedule =
+      updatedBooking.reschedule_history[
+        updatedBooking.reschedule_history.length - 1
+      ];
+
+    return res.status(200).json({
+      success: true,
+      message: "Booking rescheduled successfully.",
+      data: {
+        booking_id: updatedBooking._id,
+        booking_number: updatedBooking.booking_number,
+        booking_type: updatedBooking.booking_type,
+        booking_status: updatedBooking.booking_status,
+        previous_scheduled_at: latestReschedule.previous_scheduled_at,
+        scheduled_at: updatedBooking.scheduled_at,
+        timezone: updatedBooking.timezone,
+        reschedule_history: updatedBooking.reschedule_history,
+      },
+    });
+  } catch (error) {
+    console.error("Reschedule Customer Booking Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to reschedule booking. Please try again.",
     });
   }
 };

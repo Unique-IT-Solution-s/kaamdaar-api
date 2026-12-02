@@ -682,7 +682,7 @@ export const updateCustomerAddress = async (req, res) => {
     // STEP 4: Find customer profile
     const customerProfile = await CustomerProfile.findOne({
       userId,
-    }).select("_id");
+    })
 
     if (!customerProfile) {
       return res.status(404).json({
@@ -690,6 +690,8 @@ export const updateCustomerAddress = async (req, res) => {
         message: "Customer profile not found.",
       });
     }
+    // console.log("customer Profile", customerProfile._id);
+    // console.log("addressId", addressId);
 
     // STEP 5: Find address and verify ownership
     // Also fetch existing postal_code for updates that don't change PIN.
