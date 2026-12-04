@@ -61,7 +61,8 @@ const customerAddressSchema = new mongoose.Schema(
       max: 90,
       default: null,
       validate: {
-        validator: Number.isFinite,
+        validator: (value) =>
+          value === null || value === undefined || Number.isFinite(value),
         message: "Latitude must be a valid number.",
       },
     },
@@ -72,7 +73,8 @@ const customerAddressSchema = new mongoose.Schema(
       max: 180,
       default: null,
       validate: {
-        validator: Number.isFinite,
+        validator: (value) =>
+          value === null || value === undefined || Number.isFinite(value),
         message: "Longitude must be a valid number.",
       },
     },
