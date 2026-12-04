@@ -1,8 +1,7 @@
 import mongoose from "mongoose";
 
-/* =========================================
-   1. SEARCH ROUND CONFIGURATION
-========================================= */
+/* ==============================
+   1. SEARCH ROUND CONFIGURATION  */
 
 const ROUND_RADIUS_MAP = {
   1: 3000,
@@ -12,15 +11,13 @@ const ROUND_RADIUS_MAP = {
   5: 15000,
 };
 
-/* =========================================
-   2. BOOKING OFFER MAIN SCHEMA
-========================================= */
+/* ===============================
+   2. BOOKING OFFER MAIN SCHEMA */
 
 const bookingOfferSchema = new mongoose.Schema(
   {
-    // -------------------------------------
+    // --------------------------
     // A. BOOKING AND PROVIDER
-    // -------------------------------------
 
     booking_id: {
       type: mongoose.Schema.Types.ObjectId,
@@ -36,9 +33,8 @@ const bookingOfferSchema = new mongoose.Schema(
       immutable: true,
     },
 
-    // -------------------------------------
+    // ------------------------------
     // B. SEARCH ROUND INFORMATION
-    // -------------------------------------
 
     offer_round: {
       type: Number,
@@ -63,9 +59,8 @@ const bookingOfferSchema = new mongoose.Schema(
       },
     },
 
-    // -------------------------------------
+    // -----------------------------
     // C. PROVIDER LOCATION SOURCE
-    // -------------------------------------
 
     location_source: {
       type: String,
@@ -80,7 +75,6 @@ const bookingOfferSchema = new mongoose.Schema(
 
     // ------------------
     // D. OFFER STATUS
-    // ------------------
 
     offer_status: {
       type: String,
@@ -89,9 +83,8 @@ const bookingOfferSchema = new mongoose.Schema(
       required: true,
     },
 
-    // -----------------------
+    // -----------------
     // E. OFFER TIMING
-    // -----------------------
 
     offered_at: {
       type: Date,
@@ -118,9 +111,8 @@ const bookingOfferSchema = new mongoose.Schema(
       default: null,
     },
 
-    // --------------------------
+    // --------------------
     // F. PROVIDER RESPONSE
-    // --------------------------
 
     rejection_reason: {
       type: String,
@@ -136,9 +128,8 @@ const bookingOfferSchema = new mongoose.Schema(
       default: null,
     },
 
-    // --------------------------------
+    // ---------------------------
     // G. ADMIN / SYSTEM TRACKING
-    // --------------------------------
 
     created_by: {
       type: mongoose.Schema.Types.ObjectId,
@@ -155,10 +146,9 @@ const bookingOfferSchema = new mongoose.Schema(
   },
 );
 
-/* ==========================
-   3. CUSTOM VALIDATION
-=========================== */
-
+/* =====================
+   3. CUSTOM VALIDATION  */
+   
 // Ensure each round uses its correct search radius.
 bookingOfferSchema.pre("validate", function () {
   const expectedRadius = ROUND_RADIUS_MAP[this.offer_round];
@@ -179,9 +169,9 @@ bookingOfferSchema.pre("validate", function () {
   }
 });
 
-/* =========================================
-   4. INDEXES
-========================================= */
+// =========================================
+//  4. INDEXES
+
 
 // Prevent the same provider receiving
 // the same booking offer more than once.

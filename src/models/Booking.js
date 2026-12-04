@@ -1,8 +1,7 @@
 import mongoose from "mongoose";
 
-/* =========================================
-   1. BOOKING ADDRESS SNAPSHOT
-========================================= */
+/* ============================
+   1. BOOKING ADDRESS SNAPSHOT */
 
 const bookingAddressSchema = new mongoose.Schema(
   {
@@ -89,6 +88,12 @@ const bookingAddressSchema = new mongoose.Schema(
       match: /^[1-9][0-9]{5}$/,
     },
 
+    post_office: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
     latitude: {
       type: Number,
       min: -90,
@@ -106,9 +111,8 @@ const bookingAddressSchema = new mongoose.Schema(
   { _id: false },
 );
 
-/* =========================================
-   2. BOOKING PRICING SNAPSHOT
-========================================= */
+/* ===============================
+   2. BOOKING PRICING SNAPSHOT  */
 
 const bookingPricingSchema = new mongoose.Schema(
   {
@@ -206,9 +210,8 @@ const bookingPricingSchema = new mongoose.Schema(
   { _id: false },
 );
 
-/* =========================================
-   3. PROVIDER ASSIGNMENT HISTORY
-========================================= */
+/* ===============================
+   3. PROVIDER ASSIGNMENT HISTORY */
 
 const assignmentHistorySchema = new mongoose.Schema(
   {
@@ -246,9 +249,8 @@ const assignmentHistorySchema = new mongoose.Schema(
   { _id: false },
 );
 
-/* =========================================
-   4. BOOKING STATUS HISTORY
-========================================= */
+/* ==========================
+   4. BOOKING STATUS HISTORY */
 
 const bookingStatusHistorySchema = new mongoose.Schema(
   {
@@ -292,9 +294,8 @@ const bookingStatusHistorySchema = new mongoose.Schema(
   { _id: false },
 );
 
-/* =========================================
-   5. BOOKING CANCELLATION
-========================================= */
+/* ========================
+   5. BOOKING CANCELLATION */
 
 const cancellationSchema = new mongoose.Schema(
   {
@@ -342,9 +343,8 @@ const cancellationSchema = new mongoose.Schema(
   { _id: false },
 );
 
-/* =========================================
-   BOOKING RESCHEDULING 
-========================================= */
+/* ======================
+   BOOKING RESCHEDULING  */
 
 const rescheduleHistorySchema = new mongoose.Schema(
   {
@@ -381,9 +381,8 @@ const rescheduleHistorySchema = new mongoose.Schema(
   },
 );
 
-/* =========================================
-   6. BOOKING MAIN SCHEMA
-========================================= */
+/* =======================
+   6. BOOKING MAIN SCHEMA  */
 
 const bookingSchema = new mongoose.Schema(
   {
@@ -632,7 +631,6 @@ const bookingSchema = new mongoose.Schema(
 
     // -------------------------------------
     // o. RESCHEDULING Booking
-    // -------------------------------------
     reschedule_history: {
       type: [rescheduleHistorySchema],
       default: [],
@@ -647,9 +645,8 @@ const bookingSchema = new mongoose.Schema(
   },
 );
 
-/* =========================================
-   7. INDEXES
-========================================= */
+/* ===========
+   7. INDEXES */
 
 // Unique booking number.
 bookingSchema.index(
@@ -709,9 +706,8 @@ bookingSchema.index({
   created_at: -1,
 });
 
-/* =========================================
-   8. EXPORT MODEL
-========================================= */
+/* =============== 
+   8. EXPORT MODEL  */
 
 const Booking =
   mongoose.models.Booking || mongoose.model("Booking", bookingSchema);

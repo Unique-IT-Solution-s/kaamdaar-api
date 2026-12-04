@@ -1,5 +1,53 @@
-
 import mongoose from "mongoose";
+
+const postOfficeSchema = new mongoose.Schema(
+  {
+    name: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    latitude: {
+      type: Number,
+      min: -90,
+      max: 90,
+      default: null,
+    },
+
+    longitude: {
+      type: Number,
+      min: -180,
+      max: 180,
+      default: null,
+    },
+
+    coordinates_status: {
+      type: String,
+      enum: ["PENDING", "RESOLVED", "FAILED"],
+      default: "PENDING",
+    },
+
+    coordinates_source: {
+      type: String,
+      default: null,
+    },
+
+    formatted_address: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    place_id: {
+      type: String,
+      default: null,
+    },
+  },
+  {
+    _id: false,
+  },
+);
 
 const pincodeSchema = new mongoose.Schema(
   {
@@ -28,12 +76,10 @@ const pincodeSchema = new mongoose.Schema(
       required: true,
     },
 
-    post_offices: [
-      {
-        type: String,
-        trim: true,
-      },
-    ],
+    post_offices: {
+      type: [postOfficeSchema],
+      default: [],
+    },
 
     is_active: {
       type: Boolean,
@@ -46,7 +92,7 @@ const pincodeSchema = new mongoose.Schema(
       updatedAt: "updated_at",
     },
     collection: "pincodes",
-  }
+  },
 );
 
 pincodeSchema.index(
@@ -54,7 +100,7 @@ pincodeSchema.index(
   {
     unique: true,
     name: "unique_postal_code",
-  }
+  },
 );
 
 pincodeSchema.index({

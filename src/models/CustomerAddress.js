@@ -48,11 +48,22 @@ const customerAddressSchema = new mongoose.Schema(
       match: /^[1-9][0-9]{5}$/,
     },
 
+    post_office: {
+      type: String,
+      required: true,
+      trim: true,
+      default: null,
+    },
+
     latitude: {
       type: Number,
       min: -90,
       max: 90,
       default: null,
+      validate: {
+        validator: Number.isFinite,
+        message: "Latitude must be a valid number.",
+      },
     },
 
     longitude: {
@@ -60,12 +71,16 @@ const customerAddressSchema = new mongoose.Schema(
       min: -180,
       max: 180,
       default: null,
+      validate: {
+        validator: Number.isFinite,
+        message: "Longitude must be a valid number.",
+      },
     },
 
     is_default: {
       type: Boolean,
       default: false,
-    }
+    },
   },
   {
     timestamps: {
@@ -87,6 +102,12 @@ customerAddressSchema.index(
     name: "one_default_address_per_customer",
   },
 );
+
+// Useful for filtering addresses by city
+customerAddressSchema.index({
+  city_id: 1,
+  postal_code: 1,
+});
 
 const CustomerAddress = mongoose.model(
   "CustomerAddress",

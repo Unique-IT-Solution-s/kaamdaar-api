@@ -369,8 +369,7 @@ const providerProfileSchema = new mongoose.Schema(
 
     // -------------------------------------
     // G. PROVIDER RATINGS
-    // -------------------------------------
-
+    
     rating: {
       type: providerRatingSchema,
       default: () => ({}),
@@ -378,7 +377,6 @@ const providerProfileSchema = new mongoose.Schema(
 
     // -------------------------------------
     // H. PROVIDER BOOKING PERFORMANCE
-    // -------------------------------------
 
     performance: {
       type: providerPerformanceSchema,
@@ -387,7 +385,6 @@ const providerProfileSchema = new mongoose.Schema(
 
     // -------------------------------------
     // I. BOOKING AVAILABILITY
-    // -------------------------------------
 
     is_accepting_bookings: {
       type: Boolean,
@@ -400,7 +397,6 @@ const providerProfileSchema = new mongoose.Schema(
       default: null,
     },
   },
-
   {
     timestamps: true,
     collection: "provider_profiles",

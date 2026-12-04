@@ -1,9 +1,21 @@
 import mongoose from "mongoose";
-
 import CustomerProfile from "../models/CustomerProfile.js";
 import CustomerAddress from "../models/CustomerAddress.js";
-import Pincode from "../models/Pincode.js";
 import { resolvePincode } from "../utils/resolvePincode.js";
+
+const getReferenceId = (value) => {
+  if (!value) return null;
+  return value._id ? value._id.toString() : value.toString();
+};
+
+// Normalize post-office names for comparison
+const normalizePostOfficeName = (name) => {
+  return String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s*\([^)]*\)\s*/g, "")
+    .replace(/\s+/g, " ");
+};
 
 export const addCustomerAddress = async (req, res) => {
   let session;
@@ -11,7 +23,7 @@ export const addCustomerAddress = async (req, res) => {
   try {
     // STEP 1: Get authenticated user
     const userId = req.user?.id;
-    const userType = req.user?.user?.user_type;
+    const userType = req.user?.user?.user_type ?? req.user?.user_type;
 
     if (!userId) {
       return res.status(401).json({
@@ -29,21 +41,29 @@ export const addCustomerAddress = async (req, res) => {
     }
 
     // STEP 3: Extract request body
-    const { label, address_line1, address_line2, landmark, postal_code } =
-      req.body;
+    const {
+      label,
+      address_line1,
+      address_line2,
+      landmark,
+      postal_code,
+      post_office,
+    } = req.body;
 
     // STEP 4: Validate required fields
     if (
       typeof label !== "string" ||
       typeof address_line1 !== "string" ||
       typeof postal_code !== "string" ||
+      typeof post_office !== "string" ||
       !label.trim() ||
       !address_line1.trim() ||
-      !postal_code.trim()
+      !postal_code.trim() ||
+      !post_office.trim()
     ) {
       return res.status(400).json({
         success: false,
-        message: "Label, address and postal code are required.",
+        message: "Label, address, postal code and post office are required.",
       });
     }
 
@@ -100,40 +120,19 @@ export const addCustomerAddress = async (req, res) => {
       });
     }
 
-    // STEP 9: Find PIN code mapping
-    const pincodeMapping = await Pincode.findOne({
-      postal_code: normalizedPostalCode,
-      is_active: true,
-    })
-      .populate("city_id", "city_name state_id country_id is_active")
-      .populate("state_id", "state_name country_id is_active")
-      .populate("country_id", "country_name country_code is_active");
+    // STEP 9: Resolve PIN code location
+    const location = await resolvePincode(normalizedPostalCode);
 
-    if (
-      !pincodeMapping ||
-      !pincodeMapping.city_id ||
-      !pincodeMapping.state_id ||
-      !pincodeMapping.country_id
-    ) {
+    const { city, state, country, pincode } = location;
+
+    if (!city || !state || !country || !pincode) {
       return res.status(404).json({
         success: false,
         message: "Location details not found for this PIN code.",
       });
     }
 
-    // STEP 10: Verify location status
-    const city = pincodeMapping.city_id;
-    const state = pincodeMapping.state_id;
-    const country = pincodeMapping.country_id;
-
-    if (!city.is_active || !state.is_active || !country.is_active) {
-      return res.status(400).json({
-        success: false,
-        message: "This location is currently unavailable.",
-      });
-    }
-
-    // STEP 11: Verify location references
+    // STEP 10: Verify location references
     if (
       city.state_id.toString() !== state._id.toString() ||
       city.country_id.toString() !== country._id.toString() ||
@@ -145,16 +144,57 @@ export const addCustomerAddress = async (req, res) => {
       });
     }
 
-    // STEP 12: Start transaction
+    // STEP 11: Verify location status
+    if (!city.is_active || !state.is_active || !country.is_active) {
+      return res.status(400).json({
+        success: false,
+        message: "This location is currently unavailable.",
+      });
+    }
+
+    // STEP 12: Validate selected post office
+    const normalizedPostOffice = normalizePostOfficeName(post_office);
+
+    const selectedPostOffice = pincode.post_offices?.find(
+      (office) => normalizePostOfficeName(office.name) === normalizedPostOffice,
+    );
+
+    if (!selectedPostOffice) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_POST_OFFICE",
+        message: "Selected post office does not belong to this PIN code.",
+      });
+    }
+
+    // STEP 13: Coordinates are OPTIONAL
+    // Save them when available; otherwise save null.
+    const latitude = Number.isFinite(selectedPostOffice.latitude)
+      ? selectedPostOffice.latitude
+      : null;
+
+    const longitude = Number.isFinite(selectedPostOffice.longitude)
+      ? selectedPostOffice.longitude
+      : null;
+
+    // STEP 14: Start transaction
     session = await mongoose.startSession();
 
     let savedAddressId = null;
 
     await session.withTransaction(async () => {
-      // STEP 1: Find the authenticated customer's profile
+      // Find authenticated customer's profile
       const customerProfile = await CustomerProfile.findOne({
         userId,
       }).session(session);
+
+      const actualAddressCount = await CustomerAddress.countDocuments({
+        customer_id: customerProfile._id,
+      });
+
+      // console.log("Customer Profile ID:", customerProfile._id);
+      // console.log("Stored address_count:", customerProfile.address_count);
+      // console.log("Actual address documents:", actualAddressCount);
 
       if (!customerProfile) {
         const error = new Error("Customer profile not found.");
@@ -162,7 +202,7 @@ export const addCustomerAddress = async (req, res) => {
         throw error;
       }
 
-      // STEP 2: Atomically reserve one address slot
+      // Atomically reserve one address slot (maximum 5)
       const updateResult = await CustomerProfile.updateOne(
         {
           _id: customerProfile._id,
@@ -174,15 +214,13 @@ export const addCustomerAddress = async (req, res) => {
         { session },
       );
 
-      console.log("Address count update result:", updateResult);
-
       if (updateResult.matchedCount !== 1) {
         const error = new Error("You can add a maximum of 5 addresses.");
         error.statusCode = 409;
         throw error;
       }
 
-      // STEP 3: Read the updated count
+      // Read updated profile count
       const updatedProfile = await CustomerProfile.findById(
         customerProfile._id,
       ).session(session);
@@ -191,12 +229,10 @@ export const addCustomerAddress = async (req, res) => {
         throw new Error("Updated customer profile not found.");
       }
 
-      console.log("Updated address count:", updatedProfile.address_count);
-
-      // STEP 4: Determine whether this is the first address
+      // First address becomes default
       const isDefault = updatedProfile.address_count === 1;
 
-      // STEP 5: Create the address
+      // Create customer address
       const [address] = await CustomerAddress.create(
         [
           {
@@ -205,8 +241,15 @@ export const addCustomerAddress = async (req, res) => {
             address_line1: normalizedAddress,
             address_line2: address_line2?.trim() || null,
             landmark: landmark?.trim() || null,
+
             city_id: city._id,
             postal_code: normalizedPostalCode,
+            post_office: selectedPostOffice.name,
+
+            // Coordinates are optional
+            latitude,
+            longitude,
+
             is_default: isDefault,
           },
         ],
@@ -216,7 +259,7 @@ export const addCustomerAddress = async (req, res) => {
       savedAddressId = address._id;
     });
 
-    // STEP 13: Fetch saved address with location details
+    // STEP 15: Fetch saved address with location details
     const savedAddress = await CustomerAddress.findById(savedAddressId)
       .populate({
         path: "city_id",
@@ -241,7 +284,7 @@ export const addCustomerAddress = async (req, res) => {
       });
     }
 
-    // STEP 14: Success response
+    // STEP 16: Success response
     return res.status(201).json({
       success: true,
       message: "Address added successfully.",
@@ -277,17 +320,16 @@ export const makeDefaultCustomerAddress = async (req, res) => {
   try {
     // STEP 1: Get authenticated user
     const userId = req.user?.id;
-    const userType = req.user?.user?.user_type;
+    const userType = req.user?.user?.user_type ?? req.user?.user_type;
     console.log("user id", userId);
 
-    if (!userId) {
+    if (!userId || !mongoose.isValidObjectId(userId)) {
       return res.status(401).json({
         success: false,
         message: "Authentication required.",
       });
     }
 
-    // STEP 2: Check customer role
     if (userType !== "CUSTOMER") {
       return res.status(403).json({
         success: false,
@@ -295,7 +337,6 @@ export const makeDefaultCustomerAddress = async (req, res) => {
       });
     }
 
-    // STEP 3: Get address ID from URL
     const { addressId } = req.params;
 
     if (!mongoose.Types.ObjectId.isValid(addressId)) {
@@ -323,7 +364,7 @@ export const makeDefaultCustomerAddress = async (req, res) => {
     // STEP 5: Find address and verify ownership
     const selectedAddress = await CustomerAddress.findOne({
       _id: addressId,
-      customer_id: customerProfile._id.toString(),
+      customer_id: customerProfile._id,
     }).select("_id is_default");
 
     if (!selectedAddress) {
@@ -335,7 +376,10 @@ export const makeDefaultCustomerAddress = async (req, res) => {
 
     // STEP 6: Check if already default
     if (selectedAddress.is_default) {
-      const currentAddress = await CustomerAddress.findById(addressId)
+      const currentAddress = await CustomerAddress.findOne({
+        _id: addressId,
+        customer_id: customerProfile._id,
+      })
         .populate({
           path: "city_id",
           select: "city_name state_id country_id",
@@ -682,7 +726,7 @@ export const updateCustomerAddress = async (req, res) => {
     // STEP 4: Find customer profile
     const customerProfile = await CustomerProfile.findOne({
       userId,
-    })
+    });
 
     if (!customerProfile) {
       return res.status(404).json({
@@ -717,6 +761,8 @@ export const updateCustomerAddress = async (req, res) => {
       "address_line1",
       "address_line2",
       "landmark",
+      "city_name",
+      "state_name",
       "postal_code",
     ];
 
@@ -943,6 +989,86 @@ export const updateCustomerAddress = async (req, res) => {
       message: error.statusCode
         ? error.message
         : "Failed to update customer address.",
+    });
+  }
+};
+
+export const getCustomerAddresses = async (req, res) => {
+  try {
+    const userId = req.user?.id;
+    const userType = req.user?.user?.user_type;
+
+    if (!userId || !mongoose.isValidObjectId(userId)) {
+      return res.status(401).json({
+        success: false,
+        message: "A Valid customer. authentication is required",
+      });
+    }
+
+    if (userType !== "CUSTOMER") {
+      return res.status(403).json({
+        success: false,
+        message: "Only customers can access their addresses.",
+      });
+    }
+
+    const customerProfile = await CustomerProfile.findOne({
+      userId,
+    }).select("_id address_count");
+
+    if (!customerProfile) {
+      return res.status(404).json({
+        success: false,
+        message: "Customer profile not found.",
+      });
+    }
+
+    const addresses = await CustomerAddress.find({
+      customer_id: customerProfile._id,
+    })
+      .select(
+        "_id customer_id label address_line1 address_line2 landmark city_id postal_code post_office latitude longitude is_default created_at updated_at",
+      )
+      .populate({
+        path: "city_id",
+        select: "city_name state_id country_id",
+        populate: [
+          {
+            path: "state_id",
+            select: "state_name country_id",
+          },
+          {
+            path: "country_id",
+            select: "country_name country_code",
+          },
+        ],
+      })
+      // Default address first, then newest addresses
+      .sort({
+        is_default: -1,
+        created_at: -1,
+        _id: -1,
+      })
+      .lean();
+
+    return res.status(200).json({
+      success: true,
+      message: addresses.length
+        ? "Customer addresses fetched successfully."
+        : "No addresses found for this customer.",
+      data: {
+        total_addresses: addresses.length,
+        address_limit: 5,
+        remaining_addresses: Math.max(0, 5 - addresses.length),
+        addresses,
+      },
+    });
+  } catch (error) {
+    console.error("Get customer addresses error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch customer addresses.",
     });
   }
 };

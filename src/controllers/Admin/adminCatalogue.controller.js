@@ -1,5 +1,4 @@
 import mongoose from "mongoose";
-
 import Category from "../../models/Category.js";
 import Service from "../../models/Service.js";
 import SubService from "../../models/SubService.js";
@@ -12,39 +11,33 @@ import {
   normalizeKey,
 } from "../../utils/importExport.utils.js";
 
-// Generate URL-friendly slugs.
-const generateSlug = (value) => {
-  return String(value || "")
+/* =========================================
+   IMPORT HELPERS
+========================================= */
+
+const MAX_IMPORT_ROWS = 5000;
+const CASE_INSENSITIVE_COLLATION = { locale: "en", strength: 2 };
+
+const generateSlug = (value) =>
+  String(value || "")
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .trim()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-};
 
-// Convert rupees to paise safely.
 const rupeesToPaise = (value) => {
   if (value === undefined || value === null || String(value).trim() === "") {
     return null;
   }
 
   const rupees = Number(value);
-
-  if (!Number.isFinite(rupees) || rupees <= 0) {
-    return null;
-  }
+  if (!Number.isFinite(rupees) || rupees <= 0) return null;
 
   const paise = Math.round(rupees * 100);
-
-  if (!Number.isSafeInteger(paise)) {
-    return null;
-  }
-
-  // Reject values with more than two decimal places.
-  if (Math.abs(rupees * 100 - paise) > 0.000001) {
-    return null;
-  }
+  if (!Number.isSafeInteger(paise)) return null;
+  if (Math.abs(rupees * 100 - paise) > 0.000001) return null;
 
   return paise;
 };
@@ -55,12 +48,7 @@ const parseDuration = (value) => {
   }
 
   const duration = Number(value);
-
-  if (!Number.isInteger(duration) || duration <= 0) {
-    return null;
-  }
-
-  return duration;
+  return Number.isInteger(duration) && duration > 0 ? duration : null;
 };
 
 const parseSortOrder = (value, fallback = 0) => {
@@ -69,89 +57,46 @@ const parseSortOrder = (value, fallback = 0) => {
   }
 
   const number = Number(value);
-
-  if (!Number.isInteger(number) || number < 0 || number > 10000) {
-    return null;
-  }
-
-  return number;
+  return Number.isInteger(number) && number >= 0 && number <= 10000
+    ? number
+    : null;
 };
 
-// Escape text before using it in a regular expression.
-const escapeRegex = (value) =>
-  String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-// Find an existing Category by name.
-const findCategoryByName = async (name, session) => {
-  return Category.findOne({
-    category_name: {
-      $regex: `^${escapeRegex(name)}$`,
-      $options: "i",
-    },
-  }).session(session);
-};
-
-// Find an existing Service within its Category.
-const findServiceByName = async (categoryId, name, session) => {
-  return Service.findOne({
-    category_id: categoryId,
-    service_name: {
-      $regex: `^${escapeRegex(name)}$`,
-      $options: "i",
-    },
-  }).session(session);
-};
-
-// Find an existing SubService within its Service.
-const findSubServiceByName = async (serviceId, name, session) => {
-  return SubService.findOne({
-    service_id: serviceId,
-    subservice_name: {
-      $regex: `^${escapeRegex(name)}$`,
-      $options: "i",
-    },
-  }).session(session);
-};
-
-// Generate a globally unique Service slug.
-const generateUniqueServiceSlug = async (name, session) => {
-  const baseSlug = generateSlug(name);
-
-  let slug = baseSlug;
+const createUniqueSlug = (value, usedSlugs) => {
+  const base = generateSlug(value) || "item";
+  let candidate = base;
   let counter = 1;
 
-  while (await Service.exists({ slug }).session(session)) {
-    slug = `${baseSlug}-${counter}`;
-    counter++;
+  while (usedSlugs.has(candidate)) {
+    candidate = `${base}-${counter++}`;
   }
 
-  return slug;
+  usedSlugs.add(candidate);
+  return candidate;
 };
 
-// Generate a unique SubService slug within its parent Service.
-const generateUniqueSubServiceSlug = async (serviceId, name, session) => {
-  const baseSlug = generateSlug(name);
+const uniqueNonEmpty = (values) => [
+  ...new Set(values.map((value) => normalizeText(value)).filter(Boolean)),
+];
 
-  let slug = baseSlug;
-  let counter = 1;
+const makeServiceKey = (categoryId, serviceName) =>
+  `${String(categoryId)}::${normalizeKey(serviceName)}`;
 
-  while (
-    await SubService.exists({
-      service_id: serviceId,
-      slug,
-    }).session(session)
-  ) {
-    slug = `${baseSlug}-${counter}`;
-    counter++;
-  }
+const makeSubServiceKey = (serviceId, subServiceName) =>
+  `${String(serviceId)}::${normalizeKey(subServiceName)}`;
 
-  return slug;
-};
+const makeCategoryKey = (name) => normalizeKey(name);
+
+/* =========================================
+   IMPORT CATALOGUE
+========================================= */
 
 export const importCatalogue = async (req, res) => {
   let session;
 
   try {
+    const startedAt = Date.now();
+
     // STEP 1: Validate uploaded file.
     if (!req.file) {
       return res.status(400).json({
@@ -160,7 +105,10 @@ export const importCatalogue = async (req, res) => {
       });
     }
 
-    const extension = req.file.originalname.split(".").pop().toLowerCase();
+    const extension = String(req.file.originalname || "")
+      .split(".")
+      .pop()
+      .toLowerCase();
 
     if (!["csv", "xlsx"].includes(extension)) {
       return res.status(400).json({
@@ -178,54 +126,60 @@ export const importCatalogue = async (req, res) => {
       });
     }
 
-    // STEP 2: Read file.
-    const rows =
-      extension === "csv"
-        ? readCsvFile(req.file.buffer)
-        : await readExcelFile(req.file.buffer);
+    // STEP 2: Parse the file OUTSIDE the transaction.
+    const parseStartedAt = Date.now();
 
-    if (!rows || rows.length === 0) {
+    let rows;
+
+    try {
+      rows =
+        extension === "csv"
+          ? readCsvFile(req.file.buffer)
+          : await readExcelFile(req.file.buffer);
+    } catch (parseError) {
+      console.error("Catalogue file parsing error:", parseError.message);
+
+      return res.status(400).json({
+        success: false,
+        message: parseError.message || "Unable to read the uploaded file.",
+      });
+    }
+
+    const parseTimeMs = Date.now() - parseStartedAt;
+
+    if (!rows?.length) {
       return res.status(400).json({
         success: false,
         message: "The uploaded file is empty.",
       });
     }
 
-    if (rows.length > 1000) {
+    if (rows.length > MAX_IMPORT_ROWS) {
       return res.status(400).json({
         success: false,
-        message: "Maximum 500 rows are allowed per import.",
+        message: `Maximum ${MAX_IMPORT_ROWS} data rows are allowed per import.`,
       });
     }
 
-    // STEP 3: Prepare import counters.
-    const summary = {
+    // STEP 3: Initialize counters and validate all rows OUTSIDE transaction.
+    const baseSummary = {
       total_rows: rows.length,
-
       categories_created: 0,
       categories_reused: 0,
-
       services_created: 0,
       services_reused: 0,
-
       subservices_created: 0,
       duplicate_subservices: 0,
-
       invalid_rows: 0,
       skipped_rows: 0,
     };
 
     const invalidRows = [];
-    const duplicateRows = [];
-
-    // Track duplicate rows within this uploaded file.
+    const validRows = [];
     const processedSubServiceKeys = new Set();
 
-    // STEP 4: Validate all rows before writing to MongoDB.
-    const validRows = [];
-
     for (let index = 0; index < rows.length; index++) {
-      const row = rows[index];
+      const row = rows[index] || {};
       const rowNumber = index + 2;
       const errors = [];
 
@@ -240,25 +194,28 @@ export const importCatalogue = async (req, res) => {
       const serviceDuration = parseDuration(row.service_duration_minutes);
 
       const subServicePrice = rupeesToPaise(row.sub_service_price);
-
       const subServiceDuration = parseDuration(
         row.sub_service_duration_minutes,
       );
 
-      // Required names.
       if (!categoryName || categoryName.length < 2) {
         errors.push("category_name_en is required.");
+      } else if (categoryName.length > 100) {
+        errors.push("category_name_en cannot exceed 100 characters.");
       }
 
       if (!serviceName || serviceName.length < 2) {
         errors.push("service_name_en is required.");
+      } else if (serviceName.length > 150) {
+        errors.push("service_name_en cannot exceed 150 characters.");
       }
 
       if (!subServiceName || subServiceName.length < 2) {
         errors.push("sub_service_name_en is required.");
+      } else if (subServiceName.length > 150) {
+        errors.push("sub_service_name_en cannot exceed 150 characters.");
       }
 
-      // Service price and duration are required by your Service schema.
       if (servicePrice === null) {
         errors.push("service_price must be a valid positive rupee amount.");
       }
@@ -279,8 +236,6 @@ export const importCatalogue = async (req, res) => {
         errors.push("service_order must be between 0 and 10000.");
       }
 
-      // SubService price and duration are optional, but if supplied
-      // they must be valid.
       if (normalizeText(row.sub_service_price) && subServicePrice === null) {
         errors.push("sub_service_price must be a valid positive rupee amount.");
       }
@@ -294,19 +249,18 @@ export const importCatalogue = async (req, res) => {
         );
       }
 
-      const categoryKey = normalizeKey(categoryName);
-      const serviceKey = normalizeKey(serviceName);
-      const subServiceKey = normalizeKey(subServiceName);
-
-      // A SubService is unique within its Service.
-      const duplicateKey = [categoryKey, serviceKey, subServiceKey].join("::");
+      const duplicateKey = [
+        makeCategoryKey(categoryName),
+        normalizeKey(serviceName),
+        normalizeKey(subServiceName),
+      ].join("::");
 
       if (processedSubServiceKeys.has(duplicateKey)) {
         errors.push("Duplicate SubService found within the uploaded file.");
       }
 
-      if (errors.length > 0) {
-        summary.invalid_rows++;
+      if (errors.length) {
+        baseSummary.invalid_rows++;
 
         invalidRows.push({
           row_number: rowNumber,
@@ -325,11 +279,13 @@ export const importCatalogue = async (req, res) => {
         row_number: rowNumber,
 
         category_name: categoryName,
-        category_slug: generateSlug(categoryName),
+        category_key: makeCategoryKey(categoryName),
+        category_slug_base: generateSlug(categoryName),
         category_order: categoryOrder,
 
         service_name: serviceName,
-        service_slug: generateSlug(serviceName),
+        service_key: normalizeKey(serviceName),
+        service_slug_base: generateSlug(serviceName),
         service_price: servicePrice,
         service_duration: serviceDuration,
         service_unit: normalizeText(row.service_unit) || "per task",
@@ -338,7 +294,8 @@ export const importCatalogue = async (req, res) => {
         service_order: serviceOrder,
 
         subservice_name: subServiceName,
-        subservice_slug: generateSlug(subServiceName),
+        subservice_key: normalizeKey(subServiceName),
+        subservice_slug_base: generateSlug(subServiceName),
         subservice_price: subServicePrice,
         subservice_duration: subServiceDuration,
         subservice_unit: normalizeText(row.sub_service_unit) || "per task",
@@ -347,213 +304,451 @@ export const importCatalogue = async (req, res) => {
       });
     }
 
-    if (validRows.length === 0) {
+    if (!validRows.length) {
       return res.status(200).json({
         success: true,
         message: "No valid catalogue rows found.",
         data: {
-          ...summary,
-          skipped_rows: summary.invalid_rows,
+          ...baseSummary,
+          skipped_rows: baseSummary.invalid_rows,
           invalid_rows_details: invalidRows,
-          duplicate_rows_details: duplicateRows,
+          duplicate_rows_details: [],
         },
       });
     }
 
-    // STEP 5: Start MongoDB transaction.
+    // STEP 4: Prepare distinct names before opening the transaction.
+    const categoryNames = uniqueNonEmpty(
+      validRows.map((row) => row.category_name),
+    );
+
+    const serviceNames = uniqueNonEmpty(
+      validRows.map((row) => row.service_name),
+    );
+
+    const subServiceNames = uniqueNonEmpty(
+      validRows.map((row) => row.subservice_name),
+    );
+
+    const adminObjectId = new mongoose.Types.ObjectId(adminId);
+
+    // STEP 5: Execute database operations inside the transaction.
     session = await mongoose.startSession();
 
+    let transactionResult = null;
+
     await session.withTransaction(async () => {
-      const categoryCache = new Map();
-      const serviceCache = new Map();
+      // Counters are recreated if MongoDB retries the transaction.
+      const summary = { ...baseSummary };
+      const duplicateRows = [];
+
+      /* -----------------------------------------
+         A. LOAD EXISTING CATEGORIES
+      ----------------------------------------- */
+
+      const existingCategories = await Category.find(
+        { category_name: { $in: categoryNames } },
+        { category_name: 1, slug: 1, sort_order: 1 },
+      )
+        .collation(CASE_INSENSITIVE_COLLATION)
+        .session(session)
+        .lean();
+
+      const categorySlugDocuments = await Category.find({}, { slug: 1 })
+        .session(session)
+        .lean();
+
+      const categoryMap = new Map();
+
+      for (const category of existingCategories) {
+        categoryMap.set(makeCategoryKey(category.category_name), category);
+      }
+
+      const usedCategorySlugs = new Set(
+        categorySlugDocuments.map((item) => item.slug).filter(Boolean),
+      );
+
+      /* -----------------------------------------
+         B. INSERT MISSING CATEGORIES IN BULK
+      ----------------------------------------- */
+
+      const categoriesToCreate = [];
+      const pendingCategoryKeys = new Set();
 
       for (const row of validRows) {
-        // =========================================
-        // A. CREATE OR REUSE CATEGORY
-        // =========================================
+        if (
+          categoryMap.has(row.category_key) ||
+          pendingCategoryKeys.has(row.category_key)
+        ) {
+          continue;
+        }
 
-        const categoryKey = normalizeKey(row.category_name);
+        pendingCategoryKeys.add(row.category_key);
 
-        let category = categoryCache.get(categoryKey);
+        categoriesToCreate.push({
+          category_name: row.category_name,
+          slug: createUniqueSlug(row.category_slug_base, usedCategorySlugs),
+          sort_order: row.category_order,
+          created_by: adminObjectId,
+        });
+      }
+
+      let insertedCategories = [];
+
+      if (categoriesToCreate.length) {
+        insertedCategories = await Category.insertMany(categoriesToCreate, {
+          session,
+          ordered: true,
+        });
+      }
+
+      for (const category of insertedCategories) {
+        categoryMap.set(makeCategoryKey(category.category_name), category);
+
+        summary.categories_created++;
+      }
+
+      // Count distinct reused categories.
+      const allCategoryKeys = new Set(validRows.map((row) => row.category_key));
+
+      for (const key of allCategoryKeys) {
+        if (
+          !categoriesToCreate.some(
+            (item) => makeCategoryKey(item.category_name) === key,
+          )
+        ) {
+          summary.categories_reused++;
+        }
+      }
+
+      /* -----------------------------------------
+         C. LOAD EXISTING SERVICES
+      ----------------------------------------- */
+
+      const categoryIds = [
+        ...new Set(
+          validRows
+            .map((row) => categoryMap.get(row.category_key)?._id)
+            .filter(Boolean)
+            .map(String),
+        ),
+      ].map((id) => new mongoose.Types.ObjectId(id));
+
+      const existingServices = await Service.find(
+        {
+          category_id: { $in: categoryIds },
+          service_name: { $in: serviceNames },
+        },
+        {
+          category_id: 1,
+          service_name: 1,
+          slug: 1,
+        },
+      )
+        .collation(CASE_INSENSITIVE_COLLATION)
+        .session(session)
+        .lean();
+
+      const serviceSlugDocuments = await Service.find({}, { slug: 1 })
+        .session(session)
+        .lean();
+
+      const serviceMap = new Map();
+
+      for (const service of existingServices) {
+        serviceMap.set(
+          makeServiceKey(service.category_id, service.service_name),
+          service,
+        );
+      }
+
+      const usedServiceSlugs = new Set(
+        serviceSlugDocuments.map((item) => item.slug).filter(Boolean),
+      );
+
+      /* -----------------------------------------
+         D. INSERT MISSING SERVICES IN BULK
+      ----------------------------------------- */
+
+      const servicesToCreate = [];
+      const pendingServiceKeys = new Set();
+
+      for (const row of validRows) {
+        const category = categoryMap.get(row.category_key);
 
         if (!category) {
-          category = await findCategoryByName(row.category_name, session);
-
-          if (category) {
-            summary.categories_reused++;
-          } else {
-            category = await Category.create(
-              [
-                {
-                  category_name: row.category_name,
-                  slug: row.category_slug,
-                  sort_order: row.category_order,
-                  created_by: adminId,
-                },
-              ],
-              { session },
-            );
-
-            category = category[0];
-            summary.categories_created++;
-          }
-
-          categoryCache.set(categoryKey, category);
-        }
-
-        // =========================================
-        // B. CREATE OR REUSE SERVICE
-        // =========================================
-
-        const serviceKey = `${category._id}::${normalizeKey(row.service_name)}`;
-
-        let service = serviceCache.get(serviceKey);
-
-        if (!service) {
-          service = await findServiceByName(
-            category._id,
-            row.service_name,
-            session,
+          throw new Error(
+            `Category mapping failed for "${row.category_name}".`,
           );
-
-          if (service) {
-            summary.services_reused++;
-          } else {
-            const serviceSlug = await generateUniqueServiceSlug(
-              row.service_name,
-              session,
-            );
-
-            service = await Service.create(
-              [
-                {
-                  category_id: category._id,
-                  service_name: row.service_name,
-                  slug: serviceSlug,
-
-                  pricing: {
-                    base_price: row.service_price,
-                    currency: "INR",
-                  },
-
-                  estimated_duration_minutes: row.service_duration,
-
-                  service_unit: row.service_unit,
-                  service_tagline: row.service_tagline,
-                  description: row.service_description,
-
-                  sort_order: row.service_order,
-
-                  created_by: adminId,
-                },
-              ],
-              { session },
-            );
-
-            service = service[0];
-            summary.services_created++;
-          }
-
-          serviceCache.set(serviceKey, service);
         }
 
-        // =========================================
-        // C. CREATE OR SKIP SUBSERVICE
-        // =========================================
+        const serviceKey = makeServiceKey(category._id, row.service_name);
 
-        const existingSubService = await findSubServiceByName(
-          service._id,
-          row.subservice_name,
+        if (serviceMap.has(serviceKey) || pendingServiceKeys.has(serviceKey)) {
+          continue;
+        }
+
+        pendingServiceKeys.add(serviceKey);
+
+        servicesToCreate.push({
+          category_id: category._id,
+          service_name: row.service_name,
+          slug: createUniqueSlug(row.service_slug_base, usedServiceSlugs),
+          pricing: {
+            base_price: row.service_price,
+            currency: "INR",
+          },
+          estimated_duration_minutes: row.service_duration,
+          service_unit: row.service_unit,
+          service_tagline: row.service_tagline || null,
+          description: row.service_description || null,
+          sort_order: row.service_order,
+          created_by: adminObjectId,
+        });
+      }
+
+      let insertedServices = [];
+
+      if (servicesToCreate.length) {
+        insertedServices = await Service.insertMany(servicesToCreate, {
           session,
+          ordered: true,
+        });
+      }
+
+      for (const service of insertedServices) {
+        serviceMap.set(
+          makeServiceKey(service.category_id, service.service_name),
+          service,
         );
 
-        if (existingSubService) {
+        summary.services_created++;
+      }
+
+      // Count distinct reused services.
+      const distinctServiceKeys = new Set();
+
+      for (const row of validRows) {
+        const category = categoryMap.get(row.category_key);
+
+        distinctServiceKeys.add(makeServiceKey(category._id, row.service_name));
+      }
+
+      for (const key of distinctServiceKeys) {
+        if (!pendingServiceKeys.has(key) && serviceMap.has(key)) {
+          summary.services_reused++;
+        }
+      }
+
+      /* -----------------------------------------
+         E. LOAD EXISTING SUBSERVICES
+      ----------------------------------------- */
+
+      const allServiceIds = [
+        ...new Set(
+          [...serviceMap.values()].map((service) => String(service._id)),
+        ),
+      ].map((id) => new mongoose.Types.ObjectId(id));
+
+      const existingSubServices = await SubService.find(
+        {
+          service_id: { $in: allServiceIds },
+          subservice_name: { $in: subServiceNames },
+        },
+        {
+          service_id: 1,
+          subservice_name: 1,
+          slug: 1,
+        },
+      )
+        .collation(CASE_INSENSITIVE_COLLATION)
+        .session(session)
+        .lean();
+
+      const subServiceSlugDocuments = await SubService.find(
+        { service_id: { $in: allServiceIds } },
+        { service_id: 1, slug: 1 },
+      )
+        .session(session)
+        .lean();
+
+      const existingSubServiceMap = new Map();
+
+      for (const subService of existingSubServices) {
+        existingSubServiceMap.set(
+          makeSubServiceKey(subService.service_id, subService.subservice_name),
+          subService,
+        );
+      }
+
+      const usedSubServiceSlugsByService = new Map();
+
+      for (const item of subServiceSlugDocuments) {
+        const serviceId = String(item.service_id);
+
+        if (!usedSubServiceSlugsByService.has(serviceId)) {
+          usedSubServiceSlugsByService.set(serviceId, new Set());
+        }
+
+        if (item.slug) {
+          usedSubServiceSlugsByService.get(serviceId).add(item.slug);
+        }
+      }
+
+      /* -----------------------------------------
+         F. INSERT NEW SUBSERVICES IN BULK
+      ----------------------------------------- */
+
+      const subServicesToCreate = [];
+      const pendingSubServiceKeys = new Set();
+
+      for (const row of validRows) {
+        const category = categoryMap.get(row.category_key);
+
+        const service = serviceMap.get(
+          makeServiceKey(category._id, row.service_name),
+        );
+
+        if (!service) {
+          throw new Error(`Service mapping failed for "${row.service_name}".`);
+        }
+
+        const subServiceKey = makeSubServiceKey(
+          service._id,
+          row.subservice_name,
+        );
+
+        if (
+          existingSubServiceMap.has(subServiceKey) ||
+          pendingSubServiceKeys.has(subServiceKey)
+        ) {
           summary.duplicate_subservices++;
 
           duplicateRows.push({
             row_number: row.row_number,
             subservice_name: row.subservice_name,
-            reason: "SubService already exists under this Service.",
+            reason: existingSubServiceMap.has(subServiceKey)
+              ? "SubService already exists under this Service."
+              : "Duplicate SubService found within the uploaded file.",
           });
 
           continue;
         }
 
-        const subServiceSlug = await generateUniqueSubServiceSlug(
-          service._id,
-          row.subservice_name,
-          session,
-        );
+        pendingSubServiceKeys.add(subServiceKey);
 
-        await SubService.create(
-          [
-            {
-              service_id: service._id,
+        const serviceId = String(service._id);
 
-              subservice_name: row.subservice_name,
-              slug: subServiceSlug,
+        if (!usedSubServiceSlugsByService.has(serviceId)) {
+          usedSubServiceSlugsByService.set(serviceId, new Set());
+        }
 
-              description: row.subservice_description,
+        const usedSlugs = usedSubServiceSlugsByService.get(serviceId);
 
-              pricing: {
-                base_price: row.subservice_price,
-                currency: "INR",
-              },
-
-              estimated_duration_minutes: row.subservice_duration,
-
-              unit: row.subservice_unit,
-              tagline: row.subservice_tagline,
-
-              created_by: adminId,
-            },
-          ],
-          { session },
-        );
-
-        summary.subservices_created++;
+        subServicesToCreate.push({
+          service_id: service._id,
+          subservice_name: row.subservice_name,
+          slug: createUniqueSlug(row.subservice_slug_base, usedSlugs),
+          description: row.subservice_description || null,
+          pricing: {
+            pricing_type: "PER_TASK",
+            base_price: row.subservice_price,
+            currency: "INR",
+            min_quantity: 1,
+            max_quantity: 1,
+          },
+          estimated_duration_minutes: row.subservice_duration,
+          unit: row.subservice_unit,
+          tagline: row.subservice_tagline || null,
+          created_by: adminObjectId,
+        });
       }
+
+      if (subServicesToCreate.length) {
+        const insertedSubServices = await SubService.insertMany(
+          subServicesToCreate,
+          {
+            session,
+            ordered: true,
+          },
+        );
+
+        summary.subservices_created = insertedSubServices.length;
+      }
+
+      summary.skipped_rows =
+        summary.invalid_rows + summary.duplicate_subservices;
+
+      // Store the final result. This is overwritten on transaction retry.
+      transactionResult = {
+        summary,
+        invalid_rows_details: invalidRows,
+        duplicate_rows_details: duplicateRows,
+      };
     });
 
-    // STEP 6: End transaction.
     await session.endSession();
     session = null;
 
-    summary.skipped_rows = summary.invalid_rows + summary.duplicate_subservices;
+    const totalTimeMs = Date.now() - startedAt;
 
-    // STEP 7: Send response.
+    console.info("Catalogue import performance:", {
+      file_name: req.file.originalname,
+      file_size_bytes: req.file.size ?? req.file.buffer?.length,
+      total_rows: rows.length,
+      valid_rows: validRows.length,
+      parse_time_ms: parseTimeMs,
+      total_time_ms: totalTimeMs,
+    });
+
     return res.status(200).json({
       success: true,
       message: "Catalogue import completed successfully.",
       data: {
-        ...summary,
-        invalid_rows_details: invalidRows,
-        duplicate_rows_details: duplicateRows,
+        ...transactionResult.summary,
+        invalid_rows_details: transactionResult.invalid_rows_details,
+        duplicate_rows_details: transactionResult.duplicate_rows_details,
+        performance: {
+          parse_time_ms: parseTimeMs,
+          total_time_ms: totalTimeMs,
+        },
       },
     });
   } catch (error) {
-    console.error("Catalogue Import Error:", error);
+    console.error("Catalogue Import Error:", {
+      message: error.message,
+      code: error.code,
+      codeName: error.codeName,
+      errorLabels: error.errorLabels,
+      stack: error.stack,
+    });
 
     if (session) {
       await session.endSession().catch(() => {});
     }
 
-    return res.status(500).json({
+    const isDuplicateKey = error.code === 11000;
+
+    return res.status(isDuplicateKey ? 409 : 500).json({
       success: false,
-      message: "Something went wrong while importing the catalogue.",
+      message: isDuplicateKey
+        ? "A catalogue record conflicts with an existing unique database value. No records were imported."
+        : "Something went wrong while importing the catalogue. No records were committed.",
       error: error.message,
     });
   }
 };
 
+/* =========================================
+   DOWNLOAD CATALOGUE IMPORT TEMPLATE
+========================================= */
+
 export const downloadCatalogueImportTemplate = async (req, res) => {
   try {
-    // STEP 1: Get requested format
     const format = String(req.query.format || "xlsx")
       .trim()
       .toLowerCase();
 
-    // STEP 2: Validate format
     if (!["xlsx", "csv"].includes(format)) {
       return res.status(400).json({
         success: false,
@@ -561,7 +756,6 @@ export const downloadCatalogueImportTemplate = async (req, res) => {
       });
     }
 
-    // STEP 3: Define Catalogue template columns
     const columns = [
       "category_name_en",
       "category_order",
@@ -580,12 +774,10 @@ export const downloadCatalogueImportTemplate = async (req, res) => {
       "sub_service_description_en",
     ];
 
-    // STEP 4: Generate CSV template
     if (format === "csv") {
       const csvContent = columns.join(",") + "\n";
 
       res.setHeader("Content-Type", "text/csv; charset=utf-8");
-
       res.setHeader(
         "Content-Disposition",
         'attachment; filename="Catalogue_Import_Template.csv"',
@@ -594,82 +786,40 @@ export const downloadCatalogueImportTemplate = async (req, res) => {
       return res.status(200).send(csvContent);
     }
 
-    // STEP 5: Generate Excel template
     const workbook = new ExcelJS.Workbook();
-
     const worksheet = workbook.addWorksheet("Catalogue");
 
     worksheet.columns = [
-      {
-        header: "category_name_en",
-        key: "category_name_en",
-        width: 25,
-      },
-      {
-        header: "category_order",
-        key: "category_order",
-        width: 15,
-      },
-      {
-        header: "service_name_en",
-        key: "service_name_en",
-        width: 25,
-      },
-      {
-        header: "service_price",
-        key: "service_price",
-        width: 15,
-      },
+      { header: "category_name_en", key: "category_name_en", width: 25 },
+      { header: "category_order", key: "category_order", width: 15 },
+      { header: "service_name_en", key: "service_name_en", width: 25 },
+      { header: "service_price", key: "service_price", width: 15 },
       {
         header: "service_duration_minutes",
         key: "service_duration_minutes",
         width: 25,
       },
-      {
-        header: "service_unit",
-        key: "service_unit",
-        width: 18,
-      },
-      {
-        header: "service_tagline",
-        key: "service_tagline",
-        width: 30,
-      },
+      { header: "service_unit", key: "service_unit", width: 18 },
+      { header: "service_tagline", key: "service_tagline", width: 30 },
       {
         header: "service_description_en",
         key: "service_description_en",
         width: 40,
       },
-      {
-        header: "service_order",
-        key: "service_order",
-        width: 15,
-      },
+      { header: "service_order", key: "service_order", width: 15 },
       {
         header: "sub_service_name_en",
         key: "sub_service_name_en",
         width: 25,
       },
-      {
-        header: "sub_service_price",
-        key: "sub_service_price",
-        width: 18,
-      },
+      { header: "sub_service_price", key: "sub_service_price", width: 18 },
       {
         header: "sub_service_duration_minutes",
         key: "sub_service_duration_minutes",
         width: 30,
       },
-      {
-        header: "sub_service_unit",
-        key: "sub_service_unit",
-        width: 20,
-      },
-      {
-        header: "sub_service_tagline",
-        key: "sub_service_tagline",
-        width: 30,
-      },
+      { header: "sub_service_unit", key: "sub_service_unit", width: 20 },
+      { header: "sub_service_tagline", key: "sub_service_tagline", width: 30 },
       {
         header: "sub_service_description_en",
         key: "sub_service_description_en",
@@ -677,7 +827,6 @@ export const downloadCatalogueImportTemplate = async (req, res) => {
       },
     ];
 
-    // STEP 6: Style header row
     const headerRow = worksheet.getRow(1);
 
     headerRow.font = {
@@ -699,7 +848,6 @@ export const downloadCatalogueImportTemplate = async (req, res) => {
 
     headerRow.height = 35;
 
-    // STEP 7: Add filter and freeze header
     worksheet.autoFilter = {
       from: "A1",
       to: "O1",
@@ -712,10 +860,8 @@ export const downloadCatalogueImportTemplate = async (req, res) => {
       },
     ];
 
-    // STEP 8: Generate Excel buffer
     const buffer = await workbook.xlsx.writeBuffer();
 
-    // STEP 9: Send downloadable file
     res.setHeader(
       "Content-Type",
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
