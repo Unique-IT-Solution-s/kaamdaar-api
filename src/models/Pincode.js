@@ -7,42 +7,6 @@ const postOfficeSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
-
-    latitude: {
-      type: Number,
-      min: -90,
-      max: 90,
-      default: null,
-    },
-
-    longitude: {
-      type: Number,
-      min: -180,
-      max: 180,
-      default: null,
-    },
-
-    coordinates_status: {
-      type: String,
-      enum: ["PENDING", "RESOLVED", "FAILED"],
-      default: "PENDING",
-    },
-
-    coordinates_source: {
-      type: String,
-      default: null,
-    },
-
-    formatted_address: {
-      type: String,
-      default: null,
-      trim: true,
-    },
-
-    place_id: {
-      type: String,
-      default: null,
-    },
   },
   {
     _id: false,

@@ -52,19 +52,14 @@ const customerAddressSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
-      default: null,
     },
 
+    // Actual customer's location, not post-office coordinates
     latitude: {
       type: Number,
       min: -90,
       max: 90,
       default: null,
-      validate: {
-        validator: (value) =>
-          value === null || value === undefined || Number.isFinite(value),
-        message: "Latitude must be a valid number.",
-      },
     },
 
     longitude: {
@@ -72,11 +67,6 @@ const customerAddressSchema = new mongoose.Schema(
       min: -180,
       max: 180,
       default: null,
-      validate: {
-        validator: (value) =>
-          value === null || value === undefined || Number.isFinite(value),
-        message: "Longitude must be a valid number.",
-      },
     },
 
     is_default: {
@@ -93,19 +83,26 @@ const customerAddressSchema = new mongoose.Schema(
   },
 );
 
-// Ensure at most one default address per customer
+// Both coordinates must be present or both must be null.
+customerAddressSchema.pre("validate", function () {
+  const hasLatitude = this.latitude !== null && this.latitude !== undefined;
+  const hasLongitude = this.longitude !== null && this.longitude !== undefined;
+
+  if (hasLatitude !== hasLongitude) {
+    return next(new Error("Latitude and longitude must be provided together."));
+  }
+});
+
+// One default address per customer
 customerAddressSchema.index(
   { customer_id: 1 },
   {
     unique: true,
-    partialFilterExpression: {
-      is_default: true,
-    },
+    partialFilterExpression: { is_default: true },
     name: "one_default_address_per_customer",
   },
 );
 
-// Useful for filtering addresses by city
 customerAddressSchema.index({
   city_id: 1,
   postal_code: 1,

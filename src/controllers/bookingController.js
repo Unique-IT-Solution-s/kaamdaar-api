@@ -47,9 +47,7 @@ const isValidCoordinate = (value, min, max) =>
 
 export const previewBooking = async (req, res) => {
   try {
-    // STEP 1: Validate customer authentication
     const customerId = req.user?.id;
-
     if (!customerId || !mongoose.Types.ObjectId.isValid(customerId)) {
       return res.status(401).json({
         success: false,
@@ -57,7 +55,6 @@ export const previewBooking = async (req, res) => {
       });
     }
 
-    // STEP 2: Find active customer
     const customer = await User.findOne({
       _id: customerId,
       user_type: "CUSTOMER",
@@ -73,7 +70,6 @@ export const previewBooking = async (req, res) => {
       });
     }
 
-    // STEP 3: Find customer profile
     const customerProfile = await CustomerProfile.findOne({
       userId: customer._id,
     }).lean();
@@ -85,7 +81,6 @@ export const previewBooking = async (req, res) => {
       });
     }
 
-    // STEP 4: Get request body
     const {
       category_id,
       service_id,
@@ -99,7 +94,6 @@ export const previewBooking = async (req, res) => {
       special_instructions,
     } = req.body;
 
-    // STEP 5: Validate required IDs
     if (
       !mongoose.Types.ObjectId.isValid(category_id) ||
       !mongoose.Types.ObjectId.isValid(service_id) ||
@@ -112,12 +106,10 @@ export const previewBooking = async (req, res) => {
       });
     }
 
-    // STEP 6: Validate category
     const category = await Category.findOne({
       _id: category_id,
       is_active: true,
     }).lean();
-
     if (!category) {
       return res.status(404).json({
         success: false,
@@ -125,7 +117,6 @@ export const previewBooking = async (req, res) => {
       });
     }
 
-    // STEP 7: Validate service
     const service = await Service.findOne({
       _id: service_id,
       category_id: category._id,
@@ -140,7 +131,6 @@ export const previewBooking = async (req, res) => {
       });
     }
 
-    // STEP 8: Validate subservice
     const subService = await SubService.findOne({
       _id: sub_service_id,
       service_id: service._id,
@@ -155,7 +145,6 @@ export const previewBooking = async (req, res) => {
       });
     }
 
-    // STEP 9: Validate booking type
     if (!["INSTANT", "SCHEDULED"].includes(booking_type)) {
       return res.status(422).json({
         success: false,
@@ -368,13 +357,38 @@ export const previewBooking = async (req, res) => {
     }
 
     // STEP 13: Validate address coordinates
-    if (
-      !isValidCoordinate(addressData.latitude, -90, 90) ||
-      !isValidCoordinate(addressData.longitude, -180, 180)
-    ) {
+    // Coordinates are optional at address creation,
+    // but required before proceeding with booking.
+    const hasLatitude =
+      addressData.latitude !== null && addressData.latitude !== undefined;
+
+    const hasLongitude =
+      addressData.longitude !== null && addressData.longitude !== undefined;
+
+    if (hasLatitude !== hasLongitude) {
       return res.status(422).json({
         success: false,
-        message: "Selected address must have valid latitude and longitude.",
+        message: "Latitude and longitude must be provided together.",
+      });
+    }
+
+    const coordinatesAvailable =
+      hasLatitude &&
+      hasLongitude &&
+      isValidCoordinate(addressData.latitude, -90, 90) &&
+      isValidCoordinate(addressData.longitude, -180, 180);
+
+    if (!coordinatesAvailable) {
+      return res.status(409).json({
+        success: false,
+        code: "ADDRESS_COORDINATES_REQUIRED",
+        message:
+          "Please confirm your service location before proceeding with booking.",
+        data: {
+          address_id: resolvedAddressId,
+          coordinates_available: false,
+          action_required: "CONFIRM_CUSTOMER_LOCATION",
+        },
       });
     }
 
@@ -575,6 +589,7 @@ export const previewBooking = async (req, res) => {
           address_id: resolvedAddressId,
           address_snapshot: addressSnapshot,
           save_address: address_id ? false : save_address,
+          coordinates_available: true,
         },
 
         pricing: {
@@ -786,18 +801,13 @@ export const createBooking = async (req, res) => {
   const session = await mongoose.startSession();
 
   try {
-    // STEP 1: Authenticate customer
-
     const customerId = req.user?.id;
-
     if (!customerId || !isValidId(customerId)) {
       return res.status(401).json({
         success: false,
         message: "Valid customer authentication is required.",
       });
     }
-
-    // STEP 2: Extract request body
 
     const {
       category_id,
@@ -811,8 +821,6 @@ export const createBooking = async (req, res) => {
       quantity = 1,
       special_instructions,
     } = req.body;
-
-    // STEP 3: Basic validations
 
     if (
       !isValidId(category_id) ||
@@ -883,6 +891,55 @@ export const createBooking = async (req, res) => {
           message: addressError,
         });
       }
+
+      const hasLatitude = address.latitude !== undefined && address.latitude !== null;
+
+      const hasLongitude = address.longitude !== undefined && address.longitude !== null;
+
+      // Both coordinates must be provided together
+      if (hasLatitude !== hasLongitude) {
+        return res.status(400).json({
+          success: false,
+          code: "INVALID_ADDRESS_COORDINATES",
+          message: "Latitude and longitude must be provided together.",
+        });
+      }
+
+      // Coordinates are mandatory for booking
+
+      if (!hasLatitude && !hasLongitude) {
+        return res.status(409).json({
+          success: false,
+          code: "ADDRESS_COORDINATES_REQUIRED",
+          message:
+            "Please confirm your service location before proceeding with booking.",
+          data: {
+            address_id: null,
+            coordinates_available: false,
+            action_required: "CONFIRM_CUSTOMER_LOCATION",
+          },
+        });
+      }
+
+      const latitude = address.latitude;
+      const longitude = address.longitude;
+
+      if (
+        typeof latitude !== "number" ||
+        typeof longitude !== "number" ||
+        !Number.isFinite(latitude) ||
+        !Number.isFinite(longitude) ||
+        latitude < -90 ||
+        latitude > 90 ||
+        longitude < -180 ||
+        longitude > 180
+      ) {
+        return res.status(400).json({
+          success: false,
+          code: "INVALID_ADDRESS_COORDINATES",
+          message: "Please provide valid latitude and longitude.",
+        });
+      }
     }
 
     // STEP 5: Validate booking schedule
@@ -897,13 +954,13 @@ export const createBooking = async (req, res) => {
     }
 
     // STEP 6: Resolve new address using PIN code
-    // This happens OUTSIDE the booking transaction.
+    // Coordinates come from customer-confirmed device/map location.
+    // Never use post-office coordinates.
 
     let resolvedNewAddress = null;
 
     if (address) {
       const location = await resolvePincode(address.postal_code.trim());
-
       const { city, state, country, pincode } = location;
 
       if (
@@ -919,15 +976,11 @@ export const createBooking = async (req, res) => {
       }
 
       // Verify location hierarchy
+      const cityStateId = city.state_id?._id?.toString() || city.state_id?.toString();
 
-      const cityStateId =
-        city.state_id?._id?.toString() || city.state_id?.toString();
+      const cityCountryId = city.country_id?._id?.toString() || city.country_id?.toString();
 
-      const cityCountryId =
-        city.country_id?._id?.toString() || city.country_id?.toString();
-
-      const stateCountryId =
-        state.country_id?._id?.toString() || state.country_id?.toString();
+      const stateCountryId = state.country_id?._id?.toString() || state.country_id?.toString();
 
       if (
         cityStateId !== state._id.toString() ||
@@ -937,7 +990,7 @@ export const createBooking = async (req, res) => {
         throw new Error("LOCATION_HIERARCHY_INVALID");
       }
 
-      // Find selected post office
+      // Verify selected post office belongs to this PIN code
 
       const normalizeName = (value) =>
         value?.trim().replace(/\s+/g, " ").toLowerCase();
@@ -949,34 +1002,6 @@ export const createBooking = async (req, res) => {
 
       if (!selectedPostOffice) {
         throw new Error("INVALID_POST_OFFICE");
-      }
-
-      // Validate coordinates
-
-      const rawLatitude = selectedPostOffice.latitude;
-      const rawLongitude = selectedPostOffice.longitude;
-
-      if (
-        rawLatitude == null ||
-        rawLongitude == null ||
-        rawLatitude === "" ||
-        rawLongitude === ""
-      ) {
-        throw new Error("POST_OFFICE_COORDINATES_UNAVAILABLE");
-      }
-
-      const latitude = Number(rawLatitude);
-      const longitude = Number(rawLongitude);
-
-      if (
-        !Number.isFinite(latitude) ||
-        !Number.isFinite(longitude) ||
-        latitude < -90 ||
-        latitude > 90 ||
-        longitude < -180 ||
-        longitude > 180
-      ) {
-        throw new Error("POST_OFFICE_COORDINATES_UNAVAILABLE");
       }
 
       // Build trusted address object
@@ -996,8 +1021,9 @@ export const createBooking = async (req, res) => {
 
         post_office: selectedPostOffice.name,
 
-        latitude,
-        longitude,
+        latitude: address.latitude,
+
+        longitude: address.longitude,
 
         is_default: false,
       };
@@ -1039,7 +1065,6 @@ export const createBooking = async (req, res) => {
       }
 
       // STEP 11: Validate category
-
       const category = await Category.findOne({
         _id: category_id,
         is_active: true,
@@ -1113,7 +1138,7 @@ export const createBooking = async (req, res) => {
         // Save address only when requested
 
         if (save_address) {
-          // Always calculate actual saved-address count
+          // Get actual saved address count
 
           const savedAddressCount = await CustomerAddress.countDocuments({
             customer_id: customerProfile._id,
@@ -1122,17 +1147,8 @@ export const createBooking = async (req, res) => {
           // Maximum 5 saved addresses
 
           if (savedAddressCount < MAX_SAVED_ADDRESSES) {
-            const [newAddress] = await CustomerAddress.create(
-              [
-                {
-                  ...selectedAddress,
-                  customer_id: customerProfile._id,
-                },
-              ],
-              { session },
-            );
-
-            // Synchronize profile counter with actual count
+            // First synchronize profile counter with actual count
+            // and increment it in the same transaction.
 
             const profileUpdate = await CustomerProfile.updateOne(
               {
@@ -1150,14 +1166,32 @@ export const createBooking = async (req, res) => {
               throw new Error("CUSTOMER_PROFILE_UPDATE_FAILED");
             }
 
+            // First saved address becomes default
+
+            const isFirstAddress = savedAddressCount === 0;
+
+            const [newAddress] = await CustomerAddress.create(
+              [
+                {
+                  ...selectedAddress,
+
+                  customer_id: customerProfile._id,
+
+                  is_default: isFirstAddress,
+                },
+              ],
+              { session },
+            );
+
             selectedAddressId = newAddress._id;
+
             selectedAddress = newAddress.toObject();
 
             addressSaved = true;
           }
 
-          // If maximum address limit is reached:
-          // Address will only be used for this booking.
+          // If 5 addresses already exist:
+          // Use the address for this booking without saving it.
         }
       }
 
@@ -1204,14 +1238,30 @@ export const createBooking = async (req, res) => {
         throw new Error("LOCATION_HIERARCHY_INVALID");
       }
 
-      // STEP 17: Validate coordinates
+      // STEP 17: Validate customer-confirmed coordinates
 
-      const latitude = Number(selectedAddress.latitude);
-      const longitude = Number(selectedAddress.longitude);
+      const hasLatitude =
+        selectedAddress.latitude !== undefined &&
+        selectedAddress.latitude !== null;
+
+      const hasLongitude =
+        selectedAddress.longitude !== undefined &&
+        selectedAddress.longitude !== null;
+
+      if (hasLatitude !== hasLongitude) {
+        throw new Error("INVALID_ADDRESS_COORDINATES");
+      }
+
+      if (!hasLatitude && !hasLongitude) {
+        throw new Error("ADDRESS_COORDINATES_REQUIRED");
+      }
+
+      const latitude = selectedAddress.latitude;
+      const longitude = selectedAddress.longitude;
 
       if (
-        selectedAddress.latitude == null ||
-        selectedAddress.longitude == null ||
+        typeof latitude !== "number" ||
+        typeof longitude !== "number" ||
         !Number.isFinite(latitude) ||
         !Number.isFinite(longitude) ||
         latitude < -90 ||
@@ -1219,7 +1269,7 @@ export const createBooking = async (req, res) => {
         longitude < -180 ||
         longitude > 180
       ) {
-        throw new Error("ADDRESS_COORDINATES_REQUIRED");
+        throw new Error("INVALID_ADDRESS_COORDINATES");
       }
 
       // STEP 18: Create address snapshot
@@ -1500,11 +1550,6 @@ export const createBooking = async (req, res) => {
         "Selected post office does not belong to this PIN code.",
       ],
 
-      POST_OFFICE_COORDINATES_UNAVAILABLE: [
-        400,
-        "Coordinates are not available for the selected post office.",
-      ],
-
       CITY_NOT_FOUND: [400, "Selected city is not active or does not exist."],
 
       LOCATION_HIERARCHY_INVALID: [
@@ -1513,8 +1558,13 @@ export const createBooking = async (req, res) => {
       ],
 
       ADDRESS_COORDINATES_REQUIRED: [
+        409,
+        "Please confirm your service location before booking.",
+      ],
+
+      INVALID_ADDRESS_COORDINATES: [
         400,
-        "Address latitude and longitude are required.",
+        "Please provide valid latitude and longitude.",
       ],
 
       SERVICE_PRICE_INHERITANCE_NOT_ALLOWED: [
@@ -1561,6 +1611,7 @@ export const createBooking = async (req, res) => {
     if (knownError) {
       return res.status(knownError[0]).json({
         success: false,
+        code: error.message,
         message: knownError[1],
       });
     }

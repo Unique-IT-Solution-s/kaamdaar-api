@@ -4,6 +4,7 @@ const formatLocationResponse = (pincode, city, state, country, source) => ({
   success: true,
   message: "Location fetched successfully.",
   source,
+
   data: {
     postal_code: pincode.postal_code,
 
@@ -23,24 +24,17 @@ const formatLocationResponse = (pincode, city, state, country, source) => ({
       country_code: country.country_code,
     },
 
+    // Only post-office names are needed
     post_offices: (pincode.post_offices || []).map((office) => ({
       name: office.name,
-      latitude: office.latitude,
-      longitude: office.longitude,
-      coordinates_status: office.coordinates_status,
-      coordinates_source: office.coordinates_source,
-      formatted_address: office.formatted_address,
-      place_id: office.place_id,
     })),
   },
 });
 
 export const getLocationByPincode = async (req, res) => {
   try {
-    // STEP 1: Get PIN code from URL
     const { postalCode } = req.params;
 
-    // STEP 2: Validate PIN code
     if (
       typeof postalCode !== "string" ||
       !/^[1-9][0-9]{5}$/.test(postalCode.trim())
@@ -53,11 +47,9 @@ export const getLocationByPincode = async (req, res) => {
 
     const normalizedPostalCode = postalCode.trim();
 
-    // STEP 3: Resolve PIN code and coordinates
     const { pincode, city, state, country, source } =
       await resolvePincode(normalizedPostalCode);
 
-    // STEP 4: Return response
     return res
       .status(200)
       .json(formatLocationResponse(pincode, city, state, country, source));

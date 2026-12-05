@@ -6,8 +6,6 @@ import State from "../models/State.js";
 import City from "../models/City.js";
 import Pincode from "../models/Pincode.js";
 
-import { geocodePostOffice } from "./geocodePostOffice.js";
-
 const INDIA_POST_API_URL = "https://api.postalpincode.in/pincode";
 
 const COUNTRY_CODES = {
@@ -20,9 +18,7 @@ const getId = (value) => {
 };
 
 const validateLocationReferences = (city, state, country) => {
-  if (!city || !state || !country) {
-    return false;
-  }
+  if (!city || !state || !country) return false;
 
   return (
     getId(city.state_id) === getId(state._id) &&
@@ -31,133 +27,11 @@ const validateLocationReferences = (city, state, country) => {
   );
 };
 
-/* =========================================
-   RESOLVE POST-OFFICE COORDINATES
-========================================= */
-
-const resolvePostOfficeCoordinates = async ({
-  postOfficeNames,
-  district,
-  state,
-  postalCode,
-  existingPostOffices = [],
-}) => {
-  const existingMap = new Map(
-    existingPostOffices.map((office) => [
-      office.name.trim().toLowerCase(),
-      office,
-    ]),
-  );
-
-  const resolvedPostOffices = [];
-
-  for (const officeName of postOfficeNames) {
-    const existingOffice = existingMap.get(officeName.toLowerCase());
-
-    // Reuse previously resolved coordinates.
-    if (
-      existingOffice?.coordinates_status === "RESOLVED" &&
-      Number.isFinite(existingOffice.latitude) &&
-      Number.isFinite(existingOffice.longitude)
-    ) {
-      resolvedPostOffices.push({
-        name: officeName,
-        latitude: existingOffice.latitude,
-        longitude: existingOffice.longitude,
-        coordinates_status: "RESOLVED",
-        coordinates_source:
-          existingOffice.coordinates_source || "GOOGLE_GEOCODING",
-        formatted_address: existingOffice.formatted_address || null,
-        place_id: existingOffice.place_id || null,
-      });
-
-      continue;
-    }
-
-    // Do not repeatedly call Google for offices
-    // that have already returned ZERO_RESULTS.
-    if (existingOffice?.coordinates_status === "FAILED") {
-      resolvedPostOffices.push({
-        name: officeName,
-        latitude: null,
-        longitude: null,
-        coordinates_status: "FAILED",
-        coordinates_source: null,
-        formatted_address: null,
-        place_id: null,
-      });
-
-      continue;
-    }
-
-    try {
-      const coordinates = await geocodePostOffice({
-        postOfficeName: officeName,
-        district,
-        state,
-        postalCode,
-      });
-
-      if (
-        coordinates &&
-        Number.isFinite(coordinates.latitude) &&
-        Number.isFinite(coordinates.longitude)
-      ) {
-        resolvedPostOffices.push({
-          name: officeName,
-          latitude: coordinates.latitude,
-          longitude: coordinates.longitude,
-          coordinates_status: "RESOLVED",
-          coordinates_source:
-            coordinates.coordinates_source || "GOOGLE_GEOCODING",
-          formatted_address: coordinates.formatted_address || null,
-          place_id: coordinates.place_id || null,
-        });
-      } else {
-        resolvedPostOffices.push({
-          name: officeName,
-          latitude: null,
-          longitude: null,
-          coordinates_status: "FAILED",
-          coordinates_source: null,
-          formatted_address: null,
-          place_id: null,
-        });
-      }
-    } catch (error) {
-      console.error(`Geocoding failed for ${officeName}:`, error.message);
-
-      // Keep the PIN-code lookup usable if Google is
-      // temporarily unavailable. This office can be retried.
-      resolvedPostOffices.push({
-        name: officeName,
-        latitude: null,
-        longitude: null,
-        coordinates_status: "PENDING",
-        coordinates_source: null,
-        formatted_address: null,
-        place_id: null,
-      });
-    }
-  }
-
-  return resolvedPostOffices;
-};
-
-/* =========================================
-   POPULATE LOCATION REFERENCES
-========================================= */
-
-const populatePincodeLocation = (query) => {
-  return query
+const populatePincodeLocation = (query) =>
+  query
     .populate("city_id", "city_name state_id country_id is_active")
     .populate("state_id", "state_name country_id is_active")
     .populate("country_id", "country_name country_code is_active");
-};
-
-/* =========================================
-   MAIN PINCODE RESOLVER
-========================================= */
 
 export const resolvePincode = async (postalCode) => {
   if (typeof postalCode !== "string" || !/^[1-9][0-9]{5}$/.test(postalCode)) {
@@ -166,10 +40,7 @@ export const resolvePincode = async (postalCode) => {
     throw error;
   }
 
-  /* =========================================
-     STEP 1: CHECK EXISTING DATABASE MAPPING
-  ========================================= */
-
+  // STEP 1: Check existing database mapping
   const existingPincode = await populatePincodeLocation(
     Pincode.findOne({
       postal_code: postalCode,
@@ -178,10 +49,9 @@ export const resolvePincode = async (postalCode) => {
   ).lean();
 
   if (
-    existingPincode &&
-    existingPincode.city_id &&
-    existingPincode.state_id &&
-    existingPincode.country_id
+    existingPincode?.city_id &&
+    existingPincode?.state_id &&
+    existingPincode?.country_id
   ) {
     const city = existingPincode.city_id;
     const state = existingPincode.state_id;
@@ -199,35 +69,8 @@ export const resolvePincode = async (postalCode) => {
       throw error;
     }
 
-    /* =========================================
-       STEP 2: RETRY PENDING POST-OFFICE COORDINATES
-    ========================================= */
-
-    const existingOfficeNames = (existingPincode.post_offices || [])
-      .map((office) => office.name?.trim())
-      .filter(Boolean);
-
-    const updatedPostOffices = await resolvePostOfficeCoordinates({
-      postOfficeNames: existingOfficeNames,
-      district: city.city_name,
-      state: state.state_name,
-      postalCode,
-      existingPostOffices: existingPincode.post_offices || [],
-    });
-
-    await Pincode.updateOne(
-      { _id: existingPincode._id },
-      {
-        $set: {
-          post_offices: updatedPostOffices,
-        },
-      },
-    );
-
-    const updatedPincode = await Pincode.findById(existingPincode._id).lean();
-
     return {
-      pincode: updatedPincode,
+      pincode: existingPincode,
       city,
       state,
       country,
@@ -235,10 +78,7 @@ export const resolvePincode = async (postalCode) => {
     };
   }
 
-  /* =========================================
-     STEP 3: FETCH INDIA POST API
-  ========================================= */
-
+  // STEP 2: Fetch PIN code details from India Post
   let response;
 
   try {
@@ -270,10 +110,7 @@ export const resolvePincode = async (postalCode) => {
 
   const postOffices = apiResult.PostOffice;
 
-  /* =========================================
-     STEP 4: EXTRACT LOCATION DETAILS
-  ========================================= */
-
+  // STEP 3: Extract location details
   const firstOffice = postOffices[0];
 
   const countryName = firstOffice.Country?.trim();
@@ -288,10 +125,7 @@ export const resolvePincode = async (postalCode) => {
     throw error;
   }
 
-  /* =========================================
-     STEP 5: VERIFY ALL POST OFFICES
-  ========================================= */
-
+  // STEP 4: Verify all post offices have consistent location details
   const hasInconsistentLocation = postOffices.some((office) => {
     return (
       office.Country?.trim().toLowerCase() !== countryName.toLowerCase() ||
@@ -308,10 +142,7 @@ export const resolvePincode = async (postalCode) => {
     throw error;
   }
 
-  /* =========================================
-     STEP 6: RESOLVE COUNTRY CODE
-  ========================================= */
-
+  // STEP 5: Resolve country code
   const countryCode = COUNTRY_CODES[countryName.toLowerCase()];
 
   if (!countryCode) {
@@ -322,10 +153,7 @@ export const resolvePincode = async (postalCode) => {
     throw error;
   }
 
-  /* =========================================
-     STEP 7: GET UNIQUE POST-OFFICE NAMES
-  ========================================= */
-
+  // STEP 6: Get unique post-office names
   const officeNames = [
     ...new Map(
       postOffices
@@ -343,21 +171,7 @@ export const resolvePincode = async (postalCode) => {
     throw error;
   }
 
-  /* =========================================
-     STEP 8: GEOCODE POST OFFICES
-  ========================================= */
-
-  const officeDetails = await resolvePostOfficeCoordinates({
-    postOfficeNames: officeNames,
-    district: districtName,
-    state: stateName,
-    postalCode,
-  });
-
-  /* =========================================
-     STEP 9: SAVE LOCATION MAPPING
-  ========================================= */
-
+  // STEP 7: Save location mapping
   const session = await mongoose.startSession();
 
   let savedLocation;
@@ -438,7 +252,10 @@ export const resolvePincode = async (postalCode) => {
             city_id: city._id,
             state_id: state._id,
             country_id: country._id,
-            post_offices: officeDetails,
+
+            // Only names are saved. No post-office coordinates.
+            post_offices: officeNames.map((name) => ({ name })),
+
             is_active: true,
           },
         },
