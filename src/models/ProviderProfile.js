@@ -1,8 +1,7 @@
 import mongoose from "mongoose";
 
-/* =========================================
-   1. PROVIDER KYC DOCUMENT SCHEMA
-========================================= */
+/* ================================
+   1. PROVIDER KYC DOCUMENT SCHEMA */
 
 const providerDocumentSchema = new mongoose.Schema(
   {
@@ -78,9 +77,8 @@ const providerDocumentSchema = new mongoose.Schema(
   { _id: true },
 );
 
-/* =============================== 
-   2. PROVIDER SERVICE AREA SCHEMA
-   =============================== */
+/* ==============================  == 
+   2. PROVIDER SERVICE AREA SCHEMA */
 
 const providerServiceAreaSchema = new mongoose.Schema(
   {
@@ -298,6 +296,14 @@ const providerProfileSchema = new mongoose.Schema(
       },
     ],
 
+    // Sub_services OFFERED
+    sub_service_ids: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "SubService",
+      },
+    ],
+
     // -------------------------------------
     // F. SERVICE LOCATIONS
     // -------------------------------------
@@ -369,7 +375,7 @@ const providerProfileSchema = new mongoose.Schema(
 
     // -------------------------------------
     // G. PROVIDER RATINGS
-    
+
     rating: {
       type: providerRatingSchema,
       default: () => ({}),
@@ -387,6 +393,11 @@ const providerProfileSchema = new mongoose.Schema(
     // I. BOOKING AVAILABILITY
 
     is_accepting_bookings: {
+      type: Boolean,
+      default: false,
+    },
+
+    is_online: {
       type: Boolean,
       default: false,
     },
@@ -423,6 +434,11 @@ providerProfileSchema.index({
 // Find providers offering a particular service.
 providerProfileSchema.index({
   service_ids: 1,
+});
+
+//Find providers offering a particular subService.
+providerProfileSchema.index({
+  sub_service_ids: 1,
 });
 
 // Find providers operating in a city.
