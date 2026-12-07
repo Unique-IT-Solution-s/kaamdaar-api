@@ -454,6 +454,8 @@ providerProfileSchema.index({
 // Find available and approved providers.
 providerProfileSchema.index({
   "approval.status": 1,
+  "kyc.status": 1,
+  is_online: 1,
   is_accepting_bookings: 1,
 });
 

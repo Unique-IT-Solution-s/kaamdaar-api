@@ -19,6 +19,8 @@ import adminServiceRoutes from "./src/routes/Admin/service.routes.js"
 import adminSubServiceRoutes from "./src/routes/Admin/subService.routes.js"
 import adminCatalogueRoutes from "./src/routes/Admin/adminCatalogue.routes.js"
 
+import providerRoutes from "./src/routes/provider/providerRoutes.js"
+
 import { socketAuthenticateUser } from "./src/middleware/socketAuth.middleware.js";
 
 const app = express();
@@ -58,6 +60,8 @@ app.use("/api/v1/admin/subservices", adminSubServiceRoutes);
 app.use("/api/v1", authenticatedRoutes);
 app.use("/api/v1/customer", customerAddressRoutes);
 app.use("/api/v1/location", locationRoutes);
+
+app.use("/api/v1/provider", providerRoutes);
 
 
 const httpServer = createServer(app);

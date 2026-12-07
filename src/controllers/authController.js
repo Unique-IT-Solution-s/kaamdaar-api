@@ -996,10 +996,6 @@ export const verifyOtpController = async (req, res) => {
     // 12. SUCCESS RESPONSE
     // ------------------------------------------------
 
-    // ------------------------------------------------
-    // 12. SUCCESS RESPONSE
-    // ------------------------------------------------
-
     return res.status(isNewUser ? 201 : 200).json({
       status: true,
 
