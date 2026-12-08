@@ -98,6 +98,15 @@ const bookingOfferSchema = new mongoose.Schema(
       required: true,
       validate: {
         validator: function (value) {
+          if (
+            !(value instanceof Date) ||
+            !Number.isFinite(value.getTime()) ||
+            !(this.offered_at instanceof Date) ||
+            !Number.isFinite(this.offered_at.getTime())
+          ) {
+            return false;
+          }
+
           const expectedExpiry = this.offered_at.getTime() + 2 * 60 * 1000;
 
           return value.getTime() === expectedExpiry;
@@ -148,19 +157,23 @@ const bookingOfferSchema = new mongoose.Schema(
 
 /* =====================
    3. CUSTOM VALIDATION  */
-   
+
 // Ensure each round uses its correct search radius.
 bookingOfferSchema.pre("validate", function () {
   const expectedRadius = ROUND_RADIUS_MAP[this.offer_round];
 
-  if (expectedRadius && this.search_radius_meters !== expectedRadius) {
+  if (!expectedRadius) {
+    this.invalidate("offer_round", "Invalid booking offer round.");
+    return;
+  }
+
+  if (this.search_radius_meters !== expectedRadius) {
     this.invalidate(
       "search_radius_meters",
       `Round ${this.offer_round} must use a radius of ${expectedRadius} meters.`,
     );
   }
 
-  // A live location must have its update timestamp.
   if (this.location_source === "LIVE" && !this.provider_location_updated_at) {
     this.invalidate(
       "provider_location_updated_at",
@@ -169,9 +182,8 @@ bookingOfferSchema.pre("validate", function () {
   }
 });
 
-// =========================================
+// ==========================
 //  4. INDEXES
-
 
 // Prevent the same provider receiving
 // the same booking offer more than once.
