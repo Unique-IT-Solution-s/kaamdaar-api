@@ -373,6 +373,18 @@ const providerProfileSchema = new mongoose.Schema(
       default: null,
     },
 
+    // H3 index generated from registered service location.
+    service_h3_index: {
+      type: String,
+      default: null,
+    },
+
+    // H3 index generated from latest live GPS location.
+    current_h3_index: {
+      type: String,
+      default: null,
+    },
+
     // -------------------------------------
     // G. PROVIDER RATINGS
 
@@ -467,6 +479,16 @@ providerProfileSchema.index({
 // Find providers near their current live location.
 providerProfileSchema.index({
   current_location: "2dsphere",
+});
+
+// H3 lookup for providers using their live location.
+providerProfileSchema.index({
+  current_h3_index: 1,
+});
+
+// H3 lookup for providers using their registered location.
+providerProfileSchema.index({
+  service_h3_index: 1,
 });
 
 /* =========================================

@@ -4,26 +4,18 @@ import { verifyAccessToken } from "../utils/token.js";
 import User from "../models/User.js";
 import UserSession from "../models/UserSession.js";
 
-// ========================================
-// SOCKET.IO AUTHENTICATION MIDDLEWARE
-// ========================================
+const ALLOWED_ROLES = ["CUSTOMER", "PROVIDER", "ADMIN", "SUPER_ADMIN"];
 
 export const socketAuthenticateUser = async (socket, next) => {
   try {
-    // --------------------------------------
-    // 1. Get access token from handshake
-    // --------------------------------------
-
+    // STEP 1: Extract access token
     const token = socket.handshake.auth?.accessToken;
 
     if (typeof token !== "string" || !token.trim()) {
       return next(new Error("AUTH_TOKEN_REQUIRED"));
     }
 
-    // --------------------------------------
-    // 2. Verify JWT
-    // --------------------------------------
-
+    // STEP 2: Verify JWT
     const decoded = verifyAccessToken(token);
 
     if (
@@ -36,46 +28,43 @@ export const socketAuthenticateUser = async (socket, next) => {
       return next(new Error("INVALID_TOKEN_PAYLOAD"));
     }
 
-    // --------------------------------------
-    // 3. Verify active session
-    // --------------------------------------
+    // STEP 3: Validate role
+    if (!ALLOWED_ROLES.includes(decoded.role)) {
+      return next(new Error("INVALID_USER_ROLE"));
+    }
 
+    // STEP 4: Verify active session
     const activeSession = await UserSession.findOne({
       _id: decoded.sessionId,
       user_id: decoded.userId,
       revoked_at: null,
       expires_at: { $gt: new Date() },
-    }).select("_id user_id platform expires_at");
+    })
+      .select("_id user_id platform expires_at")
+      .lean();
 
     if (!activeSession) {
       return next(new Error("SESSION_EXPIRED_OR_REVOKED"));
     }
 
-    // --------------------------------------
-    // 4. Verify active user
-    // --------------------------------------
-
+    // STEP 5: Verify active user
     const user = await User.findOne({
       _id: decoded.userId,
       account_status: "ACTIVE",
-    }).select("-__v");
+    })
+      .select("_id user_type account_status")
+      .lean();
 
     if (!user) {
       return next(new Error("USER_UNAVAILABLE"));
     }
 
-    // --------------------------------------
-    // 5. Verify role consistency
-    // --------------------------------------
-
+    // STEP 6: Verify role consistency
     if (user.user_type !== decoded.role) {
       return next(new Error("ROLE_MISMATCH"));
     }
 
-    // --------------------------------------
-    // 6. Attach authenticated data
-    // --------------------------------------
-
+    // STEP 7: Attach authenticated identity
     socket.data.user = {
       id: user._id.toString(),
       userId: user._id.toString(),
@@ -84,11 +73,8 @@ export const socketAuthenticateUser = async (socket, next) => {
       platform: activeSession.platform,
     };
 
-    // --------------------------------------
-    // 7. Allow connection
-    // --------------------------------------
-
-    next();
+    // STEP 8: Allow connection
+    return next();
   } catch (error) {
     if (error.name === "TokenExpiredError") {
       return next(new Error("ACCESS_TOKEN_EXPIRED"));

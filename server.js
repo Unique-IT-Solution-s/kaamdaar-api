@@ -15,11 +15,11 @@ import customerAddressRoutes from "./src/routes/customerAddress.routes.js";
 import locationRoutes from "./src/routes/location.routes.js";
 import adminDashboardRoutes from "./src/routes/Admin/dashboard.routes.js";
 import adminCategoryRoutes from "./src/routes/Admin/category.routes.js";
-import adminServiceRoutes from "./src/routes/Admin/service.routes.js"
-import adminSubServiceRoutes from "./src/routes/Admin/subService.routes.js"
-import adminCatalogueRoutes from "./src/routes/Admin/adminCatalogue.routes.js"
+import adminServiceRoutes from "./src/routes/Admin/service.routes.js";
+import adminSubServiceRoutes from "./src/routes/Admin/subService.routes.js";
+import adminCatalogueRoutes from "./src/routes/Admin/adminCatalogue.routes.js";
 
-import providerRoutes from "./src/routes/provider/providerRoutes.js"
+import providerRoutes from "./src/routes/provider/providerRoutes.js";
 
 import { socketAuthenticateUser } from "./src/middleware/socketAuth.middleware.js";
 
@@ -54,7 +54,7 @@ app.use("/api/v1/admin/categories", adminCategoryRoutes);
 
 app.use("/api/v1/admin/catalogue", adminCatalogueRoutes);
 
-app.use("/api/v1/admin/services", adminServiceRoutes)
+app.use("/api/v1/admin/services", adminServiceRoutes);
 app.use("/api/v1/admin/subservices", adminSubServiceRoutes);
 
 app.use("/api/v1", authenticatedRoutes);
@@ -62,7 +62,6 @@ app.use("/api/v1/customer", customerAddressRoutes);
 app.use("/api/v1/location", locationRoutes);
 
 app.use("/api/v1/provider", providerRoutes);
-
 
 const httpServer = createServer(app);
 
@@ -89,49 +88,78 @@ io.use(socketAuthenticateUser);
 
 io.on("connection", async (socket) => {
   try {
-    // Get authenticated user
     const user = socket.data.user;
 
-    console.log("Socket connected:", socket.id);
-    console.log("Connected user:", user.userId);
-    console.log("User role:", user.role);
-
-    // --------------------------------------
-    // Allow only ADMIN and SUPER_ADMIN
-    // --------------------------------------
-
-    const allowedRoles = ["ADMIN", "SUPER_ADMIN"];
-
-    if (!allowedRoles.includes(user.role)) {
-      console.log("Unauthorized socket connection:", user.userId);
-
+    if (!user || !user.id || !user.role) {
       socket.disconnect(true);
       return;
     }
 
-    // --------------------------------------
-    // Join admin dashboard room
-    // --------------------------------------
+    const userId = user.id;
+    const role = user.role;
 
-    await socket.join("admin-dashboard");
-
-    console.log(`Admin ${user.userId} joined admin-dashboard room`);
-
-    // --------------------------------------
-    // Send connection confirmation
-    // --------------------------------------
-
-    socket.emit("admin:connected", {
-      success: true,
-      message: "Connected to admin dashboard successfully.",
+    console.log("Socket connected:", {
+      socketId: socket.id,
+      userId,
+      role,
     });
 
-    // --------------------------------------
-    // Handle disconnection
-    // --------------------------------------
+    // CUSTOMER
+    if (role === "CUSTOMER") {
+      const room = `customer_${userId}`;
+
+      await socket.join(room);
+
+      console.log("Socket joined room:", { userId, role, room,});
+
+      socket.emit("customer:connected", {
+        success: true,
+        message: "Customer connected successfully.",
+        room,
+      });
+    }
+
+    // PROVIDER
+    else if (role === "PROVIDER") {
+      const room = `provider:${userId}`;
+
+      await socket.join(room);
+
+      console.log("Socket joined room:", { userId, role, room,});
+
+      socket.emit("provider:connected", {
+        success: true,
+        message: "Provider connected successfully.",
+        room,
+      });
+    }
+
+    // ADMIN / SUPER_ADMIN
+    else if (["ADMIN", "SUPER_ADMIN"].includes(role)) {
+      await socket.join("admin-dashboard");
+
+      console.log("Socket joined room:", { userId, role, room,});
+
+      socket.emit("admin:connected", {
+        success: true,
+        message: "Connected to admin dashboard successfully.",
+      });
+    }
+
+    // UNKNOWN ROLE
+    else {
+      console.log("Unauthorized socket role:", role);
+      socket.disconnect(true);
+      return;
+    }
 
     socket.on("disconnect", (reason) => {
-      console.log("Socket disconnected:", socket.id, reason);
+      console.log("Socket disconnected:", {
+        socketId: socket.id,
+        userId,
+        role,
+        reason,
+      });
     });
   } catch (error) {
     console.error("Socket connection error:", error);
