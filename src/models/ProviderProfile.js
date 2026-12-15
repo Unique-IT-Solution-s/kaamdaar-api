@@ -88,12 +88,33 @@ const providerServiceAreaSchema = new mongoose.Schema(
       required: true,
     },
 
-    pincode_ids: [
-      {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: "Pincode",
-      },
-    ],
+    pincode_ids: {
+      type: [
+        {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "Pincode",
+        },
+      ],
+      required: true,
+      validate: [
+        {
+          validator: function (value) {
+            return Array.isArray(value) && value.length > 0;
+          },
+          message: "At least one pincode is required for each service area.",
+        },
+        {
+          validator: function (value) {
+            if (!Array.isArray(value)) return false;
+
+            const uniqueIds = new Set(value.map((id) => id.toString()));
+
+            return uniqueIds.size === value.length;
+          },
+          message: "Duplicate pincodes are not allowed in a service area.",
+        },
+      ],
+    },
   },
   { _id: false },
 );
@@ -305,12 +326,35 @@ const providerProfileSchema = new mongoose.Schema(
     ],
 
     // -------------------------------------
-    // F. SERVICE LOCATIONS
+    // F. PROVIDER SERVICE COVERAGE AREAS
     // -------------------------------------
 
     service_areas: {
       type: [providerServiceAreaSchema],
       default: [],
+      validate: [
+        {
+          validator: function (areas) {
+            if (!Array.isArray(areas)) return false;
+
+            const uniqueCities = new Set();
+
+            for (const area of areas) {
+              if (!area.city_id) return false;
+
+              const cityId = area.city_id.toString();
+
+              if (uniqueCities.has(cityId)) return false;
+
+              uniqueCities.add(cityId);
+            }
+
+            return true;
+          },
+          message:
+            "Each city can only be added once to provider service areas.",
+        },
+      ],
     },
 
     // Registered/base service location.
@@ -370,12 +414,6 @@ const providerProfileSchema = new mongoose.Schema(
     // Last successful live GPS update.
     location_updated_at: {
       type: Date,
-      default: null,
-    },
-
-    // H3 index generated from registered service location.
-    service_h3_index: {
-      type: String,
       default: null,
     },
 

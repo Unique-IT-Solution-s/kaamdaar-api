@@ -1,11 +1,12 @@
 import mongoose from "mongoose";
 import ProviderProfile from "../../models/ProviderProfile.js";
 import User from "../../models/User.js";
-import { validateH3Index } from "../../services/h3.service.js";
 
 export const updateProviderAvailability = async (req, res) => {
   try {
+    // STEP 1: Validate authenticated provider ID
     const providerId = req.user?.id;
+
     if (!providerId || !mongoose.isValidObjectId(providerId)) {
       return res.status(401).json({
         success: false,
@@ -14,7 +15,9 @@ export const updateProviderAvailability = async (req, res) => {
       });
     }
 
+    // STEP 2: Validate request payload
     const body = req.body || {};
+
     if (Object.keys(body).length !== 1 || typeof body.is_online !== "boolean") {
       return res.status(400).json({
         success: false,
@@ -25,6 +28,7 @@ export const updateProviderAvailability = async (req, res) => {
 
     const { is_online } = body;
 
+    // STEP 3: Verify provider account
     const user = await User.findOne({
       _id: providerId,
       user_type: "PROVIDER",
@@ -41,11 +45,12 @@ export const updateProviderAvailability = async (req, res) => {
       });
     }
 
+    // STEP 4: Fetch provider profile
     const providerProfile = await ProviderProfile.findOne({
       userId: providerId,
     })
       .select(
-        "_id userId approval kyc service_ids sub_service_ids service_location service_h3_index active_booking_id is_online is_accepting_bookings",
+        "_id approval kyc service_ids sub_service_ids service_areas active_booking_id",
       )
       .lean();
 
@@ -75,7 +80,10 @@ export const updateProviderAvailability = async (req, res) => {
         });
       }
 
-      if (!providerProfile.service_ids?.length) {
+      if (
+        !Array.isArray(providerProfile.service_ids) ||
+        providerProfile.service_ids.length === 0
+      ) {
         return res.status(400).json({
           success: false,
           code: "SERVICE_NOT_CONFIGURED",
@@ -83,7 +91,10 @@ export const updateProviderAvailability = async (req, res) => {
         });
       }
 
-      if (!providerProfile.sub_service_ids?.length) {
+      if (
+        !Array.isArray(providerProfile.sub_service_ids) ||
+        providerProfile.sub_service_ids.length === 0
+      ) {
         return res.status(400).json({
           success: false,
           code: "SUB_SERVICE_NOT_CONFIGURED",
@@ -91,41 +102,31 @@ export const updateProviderAvailability = async (req, res) => {
         });
       }
 
-      // STEP 6: Validate registered service location
-      const location = providerProfile.service_location;
-      const coordinates = location?.coordinates;
-
-      const validServiceLocation =
-        location?.type === "Point" &&
-        Array.isArray(coordinates) &&
-        coordinates.length === 2 &&
-        Number.isFinite(coordinates[0]) &&
-        Number.isFinite(coordinates[1]) &&
-        coordinates[0] >= -180 &&
-        coordinates[0] <= 180 &&
-        coordinates[1] >= -90 &&
-        coordinates[1] <= 90;
-
-      if (!validServiceLocation) {
-        return res.status(400).json({
-          success: false,
-          code: "SERVICE_LOCATION_REQUIRED",
-          message: "Please add a valid service location before going online.",
+      // STEP 6: Validate provider service coverage
+      const hasValidServiceArea =
+        Array.isArray(providerProfile.service_areas) &&
+        providerProfile.service_areas.some((area) => {
+          return (
+            area?.city_id &&
+            mongoose.isValidObjectId(area.city_id) &&
+            Array.isArray(area.pincode_ids) &&
+            area.pincode_ids.some((pincodeId) =>
+              mongoose.isValidObjectId(pincodeId),
+            )
+          );
         });
-      }
 
-      // STEP 7: Validate registered location H3 index
-      if (!validateH3Index(providerProfile.service_h3_index)) {
+      if (!hasValidServiceArea) {
         return res.status(400).json({
           success: false,
-          code: "SERVICE_LOCATION_H3_INDEX_MISSING",
+          code: "SERVICE_AREAS_NOT_CONFIGURED",
           message:
-            "Your registered service location is not configured correctly for provider matching.",
+            "Please configure at least one valid city and pincode in your service areas.",
         });
       }
     }
 
-    // STEP 8: Prepare atomic update filter
+    // STEP 7: Prepare atomic update filter
     const filter = {
       userId: providerId,
     };
@@ -134,39 +135,54 @@ export const updateProviderAvailability = async (req, res) => {
       Object.assign(filter, {
         "approval.status": "APPROVED",
         "kyc.status": "APPROVED",
-        service_ids: { $exists: true, $ne: [] },
-        sub_service_ids: { $exists: true, $ne: [] },
-        "service_location.type": "Point",
-        "service_location.coordinates.0": {
-          $gte: -180,
-          $lte: 180,
+
+        service_ids: {
+          $type: "array",
+          $ne: [],
         },
-        "service_location.coordinates.1": {
-          $gte: -90,
-          $lte: 90,
+
+        sub_service_ids: {
+          $type: "array",
+          $ne: [],
         },
-        service_h3_index: providerProfile.service_h3_index,
+
+        service_areas: {
+          $elemMatch: {
+            city_id: {
+              $type: "objectId",
+            },
+            pincode_ids: {
+              $elemMatch: {
+                $type: "objectId",
+              },
+            },
+          },
+        },
       });
     }
 
-    // STEP 9: Update provider availability atomically
+    // STEP 8: Update availability atomically
     const updatedProfile = await ProviderProfile.findOneAndUpdate(
       filter,
       [
         {
           $set: {
             is_online: is_online,
-            is_accepting_bookings: is_online
-              ? {
+
+            is_accepting_bookings: {
+              $cond: [
+                { $eq: [is_online, true] },
+                {
                   $eq: [{ $ifNull: ["$active_booking_id", null] }, null],
-                }
-              : false,
+                },
+                false,
+              ],
+            },
           },
         },
       ],
       {
         new: true,
-        updatePipeline: true,
         projection: {
           userId: 1,
           is_online: 1,
@@ -174,7 +190,7 @@ export const updateProviderAvailability = async (req, res) => {
           active_booking_id: 1,
         },
       },
-    );
+    ).lean();
 
     if (!updatedProfile) {
       return res.status(409).json({
@@ -185,10 +201,10 @@ export const updateProviderAvailability = async (req, res) => {
       });
     }
 
-    // STEP 10: Prepare response message
+    // STEP 9: Prepare response message
     let message;
 
-    if (!is_online) {
+    if (!updatedProfile.is_online) {
       message = "You are now offline.";
     } else if (updatedProfile.active_booking_id) {
       message =
@@ -197,6 +213,7 @@ export const updateProviderAvailability = async (req, res) => {
       message = "You are now online and available for bookings.";
     }
 
+    // STEP 10: Send response
     return res.status(200).json({
       success: true,
       code: "AVAILABILITY_UPDATED",

@@ -117,9 +117,9 @@ export const rotateRefreshToken = async (refreshToken, platform) => {
     throw new Error("Invalid refresh token.");
   }
 
-  console.log("Refresh token length:", refreshToken.length);
-  console.log("Expected token length:", REFRESH_TOKEN_LENGTH);
-  console.log("Refresh token valid:", validateRefreshToken(refreshToken));
+  // console.log("Refresh token length:", refreshToken.length);
+  // console.log("Expected token length:", REFRESH_TOKEN_LENGTH);
+  // console.log("Refresh token valid:", validateRefreshToken(refreshToken));
 
   const oldHash = hashToken(refreshToken);
   const now = new Date();
@@ -144,8 +144,8 @@ export const rotateRefreshToken = async (refreshToken, platform) => {
     account_status: "ACTIVE",
   });
 
-  console.log("User found:", Boolean(user));
-  console.log("Account status:", user?.account_status);
+  // console.log("User found:", Boolean(user));
+  // console.log("Account status:", user?.account_status);
 
   if (!user) {
     // Revoke session if user is no longer active.
@@ -233,7 +233,7 @@ export const revokeUserSession = async (refreshToken) => {
       },
     },
     {
-      new: true,
+      returnDocument : "after"
     },
   );
 
