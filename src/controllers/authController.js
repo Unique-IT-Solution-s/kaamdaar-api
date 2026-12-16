@@ -618,10 +618,6 @@ export const requestOtpController = async (req, res) => {
 
 export const verifyOtpController = async (req, res) => {
   try {
-    // ------------------------------------------------
-    // 1. NORMALIZE AND VALIDATE PHONE NUMBER
-    // ------------------------------------------------
-
     let phone = String(req.body.phone || "")
       .trim()
       .replace(/\D/g, "");
@@ -1095,11 +1091,10 @@ export const refreshTokenController = async (req, res) => {
     const tokens = await rotateRefreshToken(refreshToken.trim(), platform);
 
     // 4. WEB: store new refresh token in HttpOnly cookie
-    if (platform === "WEB") {
+    if (platform === "WEB"){
       setRefreshCookie(res, tokens.refreshToken, tokens.expiresAt);
     }
 
-    // 5. Return response
     return res.status(200).json({
       success: true,
       message: "Token refreshed successfully.",

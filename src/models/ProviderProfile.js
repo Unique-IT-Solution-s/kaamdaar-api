@@ -1,7 +1,8 @@
 import mongoose from "mongoose";
 
 /* ================================
-   1. PROVIDER KYC DOCUMENT SCHEMA */
+   1. PROVIDER KYC DOCUMENT SCHEMA
+================================ */
 
 const providerDocumentSchema = new mongoose.Schema(
   {
@@ -18,8 +19,7 @@ const providerDocumentSchema = new mongoose.Schema(
       required: true,
     },
 
-    // Private storage key (Cloudinary public_id or
-    // private object-storage key), not a public URL.
+    // Private storage key, not a public URL.
     storage_key: {
       type: String,
       required: true,
@@ -77,8 +77,9 @@ const providerDocumentSchema = new mongoose.Schema(
   { _id: true },
 );
 
-/* ==============================  == 
-   2. PROVIDER SERVICE AREA SCHEMA */
+/* ================================
+   2. PROVIDER SERVICE AREA SCHEMA
+================================ */
 
 const providerServiceAreaSchema = new mongoose.Schema(
   {
@@ -96,6 +97,7 @@ const providerServiceAreaSchema = new mongoose.Schema(
         },
       ],
       required: true,
+
       validate: [
         {
           validator: function (value) {
@@ -119,9 +121,9 @@ const providerServiceAreaSchema = new mongoose.Schema(
   { _id: false },
 );
 
-/* ===============================
+/* ================================
    3. PROVIDER RATING SCHEMA
-   =============================== */
+================================ */
 
 const providerRatingSchema = new mongoose.Schema(
   {
@@ -173,9 +175,9 @@ const providerRatingSchema = new mongoose.Schema(
   { _id: false },
 );
 
-/* =========================================
+/* ================================
    4. PROVIDER PERFORMANCE SCHEMA
-========================================= */
+================================ */
 
 const providerPerformanceSchema = new mongoose.Schema(
   {
@@ -184,16 +186,19 @@ const providerPerformanceSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+
     completed_bookings: {
       type: Number,
       default: 0,
       min: 0,
     },
+
     cancelled_bookings: {
       type: Number,
       default: 0,
       min: 0,
     },
+
     active_bookings: {
       type: Number,
       default: 0,
@@ -203,12 +208,16 @@ const providerPerformanceSchema = new mongoose.Schema(
   { _id: false },
 );
 
-/* =========================================
+/* ================================
    5. PROVIDER PROFILE MAIN SCHEMA
-========================================= */
+================================ */
 
 const providerProfileSchema = new mongoose.Schema(
   {
+    // -------------------------------------
+    // A. USER REFERENCE
+    // -------------------------------------
+
     userId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
@@ -317,7 +326,6 @@ const providerProfileSchema = new mongoose.Schema(
       },
     ],
 
-    // Sub_services OFFERED
     sub_service_ids: [
       {
         type: mongoose.Schema.Types.ObjectId,
@@ -332,6 +340,7 @@ const providerProfileSchema = new mongoose.Schema(
     service_areas: {
       type: [providerServiceAreaSchema],
       default: [],
+
       validate: [
         {
           validator: function (areas) {
@@ -351,62 +360,47 @@ const providerProfileSchema = new mongoose.Schema(
 
             return true;
           },
+
           message:
             "Each city can only be added once to provider service areas.",
         },
       ],
     },
 
-    // Registered/base service location.
-    service_location: {
-      type: {
-        type: String,
-        enum: ["Point"],
-        default: "Point",
-      },
-      coordinates: {
-        type: [Number], // [longitude, latitude]
-        default: undefined,
-        validate: {
-          validator: function (coordinates) {
-            if (!coordinates) return true;
+    // -------------------------------------
+    // G. LIVE PROVIDER LOCATION
 
-            return (
-              coordinates.length === 2 &&
-              coordinates[0] >= -180 &&
-              coordinates[0] <= 180 &&
-              coordinates[1] >= -90 &&
-              coordinates[1] <= 90
-            );
-          },
-          message: "Invalid service location coordinates",
-        },
-      },
-    },
+    // Latest live GPS location.
+    // GeoJSON coordinates: [longitude, latitude]
 
-    // Provider's latest live GPS location.
     current_location: {
       type: {
         type: String,
         enum: ["Point"],
         default: "Point",
       },
+
       coordinates: {
-        type: [Number], // [longitude, latitude]
+        type: [Number],
         default: undefined,
+
         validate: {
           validator: function (coordinates) {
             if (!coordinates) return true;
 
             return (
+              Array.isArray(coordinates) &&
               coordinates.length === 2 &&
+              Number.isFinite(coordinates[0]) &&
+              Number.isFinite(coordinates[1]) &&
               coordinates[0] >= -180 &&
               coordinates[0] <= 180 &&
               coordinates[1] >= -90 &&
               coordinates[1] <= 90
             );
           },
-          message: "Invalid current location coordinates",
+
+          message: "Invalid current location coordinates.",
         },
       },
     },
@@ -421,10 +415,11 @@ const providerProfileSchema = new mongoose.Schema(
     current_h3_index: {
       type: String,
       default: null,
+      trim: true,
     },
 
     // -------------------------------------
-    // G. PROVIDER RATINGS
+    // H. PROVIDER RATINGS
 
     rating: {
       type: providerRatingSchema,
@@ -432,7 +427,7 @@ const providerProfileSchema = new mongoose.Schema(
     },
 
     // -------------------------------------
-    // H. PROVIDER BOOKING PERFORMANCE
+    // I. PROVIDER BOOKING PERFORMANCE
 
     performance: {
       type: providerPerformanceSchema,
@@ -440,7 +435,7 @@ const providerProfileSchema = new mongoose.Schema(
     },
 
     // -------------------------------------
-    // I. BOOKING AVAILABILITY
+    // J. BOOKING AVAILABILITY
 
     is_accepting_bookings: {
       type: Boolean,
@@ -464,19 +459,17 @@ const providerProfileSchema = new mongoose.Schema(
   },
 );
 
-/* =========================================
-   6. INDEXES
-========================================= */
 
 // Find provider profile using User ID.
 providerProfileSchema.index({ userId: 1 }, { unique: true });
 
-// Admin KYC queue and approval filtering.
+// Admin approval queue.
 providerProfileSchema.index({
   "approval.status": 1,
   createdAt: -1,
 });
 
+// KYC filtering.
 providerProfileSchema.index({
   "kyc.status": 1,
 });
@@ -486,7 +479,7 @@ providerProfileSchema.index({
   service_ids: 1,
 });
 
-//Find providers offering a particular subService.
+// Find providers offering a particular sub-service.
 providerProfileSchema.index({
   sub_service_ids: 1,
 });
@@ -509,29 +502,16 @@ providerProfileSchema.index({
   is_accepting_bookings: 1,
 });
 
-// Find providers near their registered service location.
-providerProfileSchema.index({
-  service_location: "2dsphere",
-});
-
-// Find providers near their current live location.
+// GeoJSON index for live provider location.
 providerProfileSchema.index({
   current_location: "2dsphere",
 });
 
-// H3 lookup for providers using their live location.
+// H3 lookup for providers using live location.
 providerProfileSchema.index({
   current_h3_index: 1,
 });
 
-// H3 lookup for providers using their registered location.
-providerProfileSchema.index({
-  service_h3_index: 1,
-});
-
-/* =========================================
-   7. EXPORT MODEL
-========================================= */
 
 const ProviderProfile =
   mongoose.models.ProviderProfile ||

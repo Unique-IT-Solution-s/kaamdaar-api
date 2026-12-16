@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 
 import { verifyAccessToken } from "../utils/token.js";
+
 import User from "../models/User.js";
 import UserSession from "../models/UserSession.js";
 
@@ -8,37 +9,48 @@ const ALLOWED_ROLES = ["CUSTOMER", "PROVIDER", "ADMIN", "SUPER_ADMIN"];
 
 export const socketAuthenticateUser = async (socket, next) => {
   try {
-    // STEP 1: Extract access token
+    // ====================================
+    // 1. EXTRACT ACCESS TOKEN
+    // ====================================
+
     const token = socket.handshake.auth?.accessToken;
 
     if (typeof token !== "string" || !token.trim()) {
       return next(new Error("AUTH_TOKEN_REQUIRED"));
     }
 
-    // STEP 2: Verify JWT
+    // ====================================
+    // 2. VERIFY JWT TOKEN
+    // ====================================
+
     const decoded = verifyAccessToken(token);
 
     if (
-      !decoded.userId ||
-      !decoded.sessionId ||
-      !decoded.role ||
+      !decoded?.userId ||
+      !decoded?.sessionId ||
+      !decoded?.role ||
       !mongoose.isValidObjectId(decoded.userId) ||
       !mongoose.isValidObjectId(decoded.sessionId)
     ) {
       return next(new Error("INVALID_TOKEN_PAYLOAD"));
     }
 
-    // STEP 3: Validate role
+    // ====================================
+    // 3. VALIDATE USER ROLE
+    // ====================================
+
     if (!ALLOWED_ROLES.includes(decoded.role)) {
       return next(new Error("INVALID_USER_ROLE"));
     }
 
-    // STEP 4: Verify active session
+
     const activeSession = await UserSession.findOne({
       _id: decoded.sessionId,
       user_id: decoded.userId,
       revoked_at: null,
-      expires_at: { $gt: new Date() },
+      expires_at: {
+        $gt: new Date(),
+      },
     })
       .select("_id user_id platform expires_at")
       .lean();
@@ -47,7 +59,9 @@ export const socketAuthenticateUser = async (socket, next) => {
       return next(new Error("SESSION_EXPIRED_OR_REVOKED"));
     }
 
-    // STEP 5: Verify active user
+    // =======================
+    // 5. VERIFY ACTIVE USER
+
     const user = await User.findOne({
       _id: decoded.userId,
       account_status: "ACTIVE",
@@ -59,12 +73,17 @@ export const socketAuthenticateUser = async (socket, next) => {
       return next(new Error("USER_UNAVAILABLE"));
     }
 
-    // STEP 6: Verify role consistency
+    // ====================================
+    // 6. VERIFY ROLE CONSISTENCY
+
     if (user.user_type !== decoded.role) {
       return next(new Error("ROLE_MISMATCH"));
     }
 
-    // STEP 7: Attach authenticated identity
+    // ====================================
+    // 7. ATTACH AUTHENTICATED IDENTITY
+    // ====================================
+
     socket.data.user = {
       id: user._id.toString(),
       userId: user._id.toString(),
@@ -73,7 +92,9 @@ export const socketAuthenticateUser = async (socket, next) => {
       platform: activeSession.platform,
     };
 
-    // STEP 8: Allow connection
+    // ====================================
+    // 8. ALLOW SOCKET CONNECTION
+
     return next();
   } catch (error) {
     if (error.name === "TokenExpiredError") {

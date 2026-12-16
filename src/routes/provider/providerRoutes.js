@@ -4,12 +4,14 @@ import { authorizeProvider } from "../../middleware/authorizeProvider.js";
 import { updateProviderAvailability } from "../../controllers/Provider/providerAvailabilityController.js";
 import { updateProviderLocation } from "../../controllers/Provider/providerLocationController.js";
 import { getProviderBookingOffers } from "../../controllers/Provider/providerBookingOfferController.js";
-import { getMyProviderProfile, logoutProvider } from "../../controllers/Provider/providerController.js";
+import { createprovider, getMyProviderProfile, logoutProvider } from "../../controllers/Provider/providerController.js";
+import { authorizeRoles } from "../../middleware/authorizeRoles.js";
 
 const routes = express.Router();
 
 routes.use(authenticateUser, authorizeProvider)
 
+routes.post("/providers", authenticateUser, authorizeRoles("ADMIN", "SUPER_ADMIN"), createprovider);
 
 routes.get("/me", authenticateUser, authorizeProvider, getMyProviderProfile);
 routes.post("/logout", authenticateUser, authorizeProvider, logoutProvider);

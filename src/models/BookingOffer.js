@@ -1,24 +1,12 @@
 import mongoose from "mongoose";
 
-/* ==============================
-   1. SEARCH ROUND CONFIGURATION  */
+export const OFFER_ACCEPTANCE_WINDOW_MS = 60 * 1000;
 
-const ROUND_RADIUS_MAP = {
-  1: 3000,
-  2: 5000,
-  3: 7000,
-  4: 10000,
-  5: 15000,
-};
-
-/* ===============================
-   2. BOOKING OFFER MAIN SCHEMA */
+export const OFFER_ACCEPTANCE_WINDOW_SECONDS =
+  OFFER_ACCEPTANCE_WINDOW_MS / 1000;
 
 const bookingOfferSchema = new mongoose.Schema(
   {
-    // --------------------------
-    // A. BOOKING AND PROVIDER
-
     booking_id: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Booking",
@@ -33,21 +21,39 @@ const bookingOfferSchema = new mongoose.Schema(
       immutable: true,
     },
 
-    // ------------------------------
-    // B. SEARCH ROUND INFORMATION
+    // -------------------------------------
+    // B. PROGRESSIVE H3 SEARCH INFORMATION
+    // -------------------------------------
 
-    offer_round: {
+    // Sequential matching round for this booking.
+    // Example: 1, 2, 3, 4...
+
+    search_round: {
       type: Number,
       required: true,
       min: 1,
-      max: 5,
+      validate: {
+        validator: Number.isSafeInteger,
+        message: "Search round must be a positive integer.",
+      },
     },
 
-    search_radius_meters: {
+    // Actual H3 ring used to discover this provider.
+    // This is NOT a distance in kilometres.
+
+    h3_k: {
       type: Number,
       required: true,
-      enum: [3000, 5000, 7000, 10000, 15000],
+      min: 1,
+      max: 20,
+      validate: {
+        validator: Number.isSafeInteger,
+        message: "H3 K must be a positive integer.",
+      },
     },
+
+    // Actual Haversine distance from provider to booking.
+    // Stored in meters.
 
     distance_meters: {
       type: Number,
@@ -59,22 +65,25 @@ const bookingOfferSchema = new mongoose.Schema(
       },
     },
 
-    // -----------------------------
-    // C. PROVIDER LOCATION SOURCE
+    // Provider H3 index at the time the offer was created.
+    // This is a snapshot for matching/debugging purposes.
 
-    location_source: {
+    provider_h3_index: {
       type: String,
-      enum: ["LIVE", "SERVICE_LOCATION"],
       required: true,
+      trim: true,
     },
+
+    // Provider GPS update time when the offer was created.
 
     provider_location_updated_at: {
       type: Date,
-      default: null,
+      required: true,
     },
 
-    // ------------------
-    // D. OFFER STATUS
+    // -------------------------------------
+    // C. OFFER STATUS
+    // -------------------------------------
 
     offer_status: {
       type: String,
@@ -83,35 +92,36 @@ const bookingOfferSchema = new mongoose.Schema(
       required: true,
     },
 
-    // -----------------
-    // E. OFFER TIMING
+    // -------------------------------------
+    // D. OFFER TIMING
+    // -------------------------------------
 
     offered_at: {
       type: Date,
-      required: true,
       default: Date.now,
       immutable: true,
+      required: true,
     },
 
     expires_at: {
       type: Date,
       required: true,
+
       validate: {
-        validator: function (value) {
-          if (
-            !(value instanceof Date) ||
-            !Number.isFinite(value.getTime()) ||
-            !(this.offered_at instanceof Date) ||
-            !Number.isFinite(this.offered_at.getTime())
-          ) {
-            return false;
-          }
+        validator: function (expiresAt) {
+          if (!(expiresAt instanceof Date)) return false;
 
-          const expectedExpiry = this.offered_at.getTime() + 2 * 60 * 1000;
+          if (Number.isNaN(expiresAt.getTime())) return false;
 
-          return value.getTime() === expectedExpiry;
+          if (!(this.offered_at instanceof Date)) return false;
+
+          return (
+            expiresAt.getTime() ===
+            this.offered_at.getTime() + OFFER_ACCEPTANCE_WINDOW_MS
+          );
         },
-        message: "Booking offers must expire after 2 minutes.",
+
+        message: "Offer expiry must be exactly 60 seconds after offered_at.",
       },
     },
 
@@ -120,8 +130,9 @@ const bookingOfferSchema = new mongoose.Schema(
       default: null,
     },
 
-    // --------------------
-    // F. PROVIDER RESPONSE
+    // -------------------------------------
+    // E. RESPONSE INFORMATION
+    // -------------------------------------
 
     rejection_reason: {
       type: String,
@@ -137,8 +148,9 @@ const bookingOfferSchema = new mongoose.Schema(
       default: null,
     },
 
-    // ---------------------------
-    // G. ADMIN / SYSTEM TRACKING
+    // -------------------------------------
+    // F. AUDIT INFORMATION
+    // -------------------------------------
 
     created_by: {
       type: mongoose.Schema.Types.ObjectId,
@@ -147,46 +159,14 @@ const bookingOfferSchema = new mongoose.Schema(
     },
   },
   {
-    timestamps: {
-      createdAt: "created_at",
-      updatedAt: "updated_at",
-    },
+    timestamps: true,
     collection: "booking_offers",
   },
 );
 
-/* =====================
-   3. CUSTOM VALIDATION  */
+// A provider must receive only one offer
+// for the same booking, even across H3 rounds.
 
-// Ensure each round uses its correct search radius.
-bookingOfferSchema.pre("validate", function () {
-  const expectedRadius = ROUND_RADIUS_MAP[this.offer_round];
-
-  if (!expectedRadius) {
-    this.invalidate("offer_round", "Invalid booking offer round.");
-    return;
-  }
-
-  if (this.search_radius_meters !== expectedRadius) {
-    this.invalidate(
-      "search_radius_meters",
-      `Round ${this.offer_round} must use a radius of ${expectedRadius} meters.`,
-    );
-  }
-
-  if (this.location_source === "LIVE" && !this.provider_location_updated_at) {
-    this.invalidate(
-      "provider_location_updated_at",
-      "Live location update timestamp is required.",
-    );
-  }
-});
-
-// ==========================
-//  4. INDEXES
-
-// Prevent the same provider receiving
-// the same booking offer more than once.
 bookingOfferSchema.index(
   {
     booking_id: 1,
@@ -199,33 +179,40 @@ bookingOfferSchema.index(
 );
 
 // Find all offers belonging to a booking.
+
 bookingOfferSchema.index({
   booking_id: 1,
   offer_status: 1,
 });
 
-// Find provider's pending offers.
+// Find pending offers for a provider.
+
 bookingOfferSchema.index({
   provider_id: 1,
   offer_status: 1,
   expires_at: 1,
 });
 
-// Find expired pending offers.
+// Find offers that have expired and need processing.
+
 bookingOfferSchema.index({
   offer_status: 1,
   expires_at: 1,
 });
 
-// Find offers by search round.
+// Find offers by booking and progressive search round.
+
 bookingOfferSchema.index({
   booking_id: 1,
-  offer_round: 1,
+  search_round: 1,
 });
 
-/* =========================================
-   5. EXPORT MODEL
-========================================= */
+// Find offers by booking and H3 ring.
+
+bookingOfferSchema.index({
+  booking_id: 1,
+  h3_k: 1,
+});
 
 const BookingOffer =
   mongoose.models.BookingOffer ||

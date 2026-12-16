@@ -51,6 +51,12 @@ const bookingAddressSchema = new mongoose.Schema(
       required: true,
     },
 
+    pincode_id: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Pincode",
+      required: true,
+    },
+
     city: {
       type: String,
       required: true,
@@ -106,6 +112,12 @@ const bookingAddressSchema = new mongoose.Schema(
       min: -180,
       max: 180,
       required: true,
+    },
+
+    h3_index: {
+      type: String,
+      required: true,
+      trim: true,
     },
   },
   { _id: false },

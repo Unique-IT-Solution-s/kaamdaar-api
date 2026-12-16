@@ -6,6 +6,7 @@ const customerAddressSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "CustomerProfile",
       required: true,
+      immutable: true,
     },
 
     label: {
@@ -41,6 +42,12 @@ const customerAddressSchema = new mongoose.Schema(
       required: true,
     },
 
+    pincode_id: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Pincode",
+      required: true,
+    },
+
     postal_code: {
       type: String,
       trim: true,
@@ -54,19 +61,31 @@ const customerAddressSchema = new mongoose.Schema(
       trim: true,
     },
 
-    // Actual customer's location, not post-office coordinates
+    // -------------------------------------
+    // D. CUSTOMER GEOLOCATION
+
+    // Actual customer service location,
+    // not post-office coordinates.
+
     latitude: {
       type: Number,
+      required: true,
       min: -90,
       max: 90,
-      default: null,
     },
 
     longitude: {
       type: Number,
+      required: true,
       min: -180,
       max: 180,
-      default: null,
+    },
+
+    // Generated on backend using H3 resolution 8.
+    h3_index: {
+      type: String,
+      required: true,
+      trim: true,
     },
 
     is_default: {
@@ -83,34 +102,85 @@ const customerAddressSchema = new mongoose.Schema(
   },
 );
 
-// Both coordinates must be present or both must be null.
-customerAddressSchema.pre("validate", function () {
-  const hasLatitude = this.latitude !== null && this.latitude !== undefined;
-  const hasLongitude = this.longitude !== null && this.longitude !== undefined;
 
-  if (hasLatitude !== hasLongitude) {
-    return next(new Error("Latitude and longitude must be provided together."));
+customerAddressSchema.pre("validate", function () {
+  if (!Number.isFinite(this.latitude) || !Number.isFinite(this.longitude)) {
+    this.invalidate(
+      "latitude",
+      "Valid customer latitude and longitude are required.",
+    );
+
+    return;
+  }
+
+  if (
+    this.latitude < -90 ||
+    this.latitude > 90 ||
+    this.longitude < -180 ||
+    this.longitude > 180
+  ) {
+    this.invalidate(
+      "latitude",
+      "Customer coordinates are outside valid geographical bounds.",
+    );
   }
 });
 
-// One default address per customer
+
 customerAddressSchema.index(
   { customer_id: 1 },
   {
     unique: true,
-    partialFilterExpression: { is_default: true },
+    partialFilterExpression: {
+      is_default: true,
+    },
     name: "one_default_address_per_customer",
   },
 );
 
-customerAddressSchema.index({
-  city_id: 1,
-  postal_code: 1,
-});
 
-const CustomerAddress = mongoose.model(
-  "CustomerAddress",
-  customerAddressSchema,
+customerAddressSchema.index(
+  {
+    customer_id: 1,
+    created_at: -1,
+  },
+  {
+    name: "customer_address_listing",
+  },
 );
+
+
+customerAddressSchema.index(
+  {
+    city_id: 1,
+    postal_code: 1,
+  },
+  {
+    name: "city_postal_code_lookup",
+  },
+);
+
+customerAddressSchema.index(
+  {
+    pincode_id: 1,
+  },
+  {
+    name: "address_pincode_lookup",
+  },
+);
+
+
+customerAddressSchema.index(
+  {
+    h3_index: 1,
+  },
+  {
+    name: "customer_address_h3_lookup",
+  },
+);
+
+const CustomerAddress =
+  mongoose.models.CustomerAddress ||
+  mongoose.model("CustomerAddress", customerAddressSchema);
 
 export default CustomerAddress;
