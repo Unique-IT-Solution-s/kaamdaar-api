@@ -5,6 +5,7 @@ import { deleteCustomerAvatar, getCustomerAvatar, updateCustomerAvatar } from ".
 import { handleAvatarUpload } from "../middleware/handleAvatarUpload.js";
 import { authenticateUser } from "../middleware/authmiddleware.js";
 import { cancelCustomerBooking, createBooking, getBookingDetails, getCustomerBookingHistory, previewBooking, rescheduleCustomerBooking } from "../controllers/bookingController.js";
+import { findProvidersForBooking } from "../controllers/Provider/matching/providerMatching.controller.js";
 
 
 
@@ -29,6 +30,8 @@ router.get("/getCustomerBookingHistory", authenticateUser, getCustomerBookingHis
 router.get("/bookings/:bookingId", authenticateUser, getBookingDetails)
 router.patch("/bookings/:bookingId/cancel", authenticateUser, cancelCustomerBooking)
 router.patch("/bookings/:bookingId/reschedule", authenticateUser, rescheduleCustomerBooking)
+router.post("/bookings/:bookingId/find-providers", authenticateUser, findProvidersForBooking)
+
 
 
 

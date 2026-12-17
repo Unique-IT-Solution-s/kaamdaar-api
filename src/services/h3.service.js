@@ -7,9 +7,9 @@ import {
   getHexagonEdgeLengthAvg,
 } from "h3-js";
 
-// -----------------------------------------
+// -----------------
 // H3 CONFIGURATION
-// -----------------------------------------
+
 
 const H3_RESOLUTION = Number(process.env.H3_RESOLUTION ?? 8);
 
@@ -23,9 +23,9 @@ if (
   );
 }
 
-// -----------------------------------------
+// ---------------------
 // COORDINATE VALIDATION
-// -----------------------------------------
+
 
 const validateCoordinates = (latitude, longitude) => {
   if (
@@ -46,9 +46,9 @@ const validateCoordinates = (latitude, longitude) => {
   }
 };
 
-// -----------------------------------------
+// ------------------
 // GENERATE H3 INDEX
-// -----------------------------------------
+
 
 export const generateH3Index = (latitude, longitude) => {
   validateCoordinates(latitude, longitude);
@@ -56,9 +56,9 @@ export const generateH3Index = (latitude, longitude) => {
   return latLngToCell(latitude, longitude, H3_RESOLUTION);
 };
 
-// -----------------------------------------
+// --------------------
 // VALIDATE H3 INDEX
-// -----------------------------------------
+
 
 export const validateH3Index = (h3Index) => {
   if (typeof h3Index !== "string" || !isValidCell(h3Index)) {
@@ -68,9 +68,9 @@ export const validateH3Index = (h3Index) => {
   return getResolution(h3Index) === H3_RESOLUTION;
 };
 
-// -----------------------------------------
+// --------------------------
 // GET NEIGHBORING H3 CELLS
-// -----------------------------------------
+
 
 export const getNeighboringH3Cells = (h3Index, k = 1) => {
   if (!validateH3Index(h3Index)) {
@@ -84,9 +84,9 @@ export const getNeighboringH3Cells = (h3Index, k = 1) => {
   return gridDisk(h3Index, k);
 };
 
-// -----------------------------------------
+// -------------------
 // GET H3 CELL CENTER
-// -----------------------------------------
+
 
 export const getH3CellCenter = (h3Index) => {
   if (!validateH3Index(h3Index)) {
@@ -101,15 +101,15 @@ export const getH3CellCenter = (h3Index) => {
   };
 };
 
-// -----------------------------------------
+// -----------------------------
 // GET CONFIGURED H3 RESOLUTION
-// -----------------------------------------
+
 
 export const getH3Resolution = () => H3_RESOLUTION;
 
-// -----------------------------------------
+// -----------------------------
 // CALCULATE MAXIMUM SEARCH K
-// -----------------------------------------
+
 
 export const calculateMaxSearchK = (radiusKm) => {
   if (

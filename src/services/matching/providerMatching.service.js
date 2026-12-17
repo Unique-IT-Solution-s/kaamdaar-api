@@ -1,13 +1,14 @@
 import mongoose from "mongoose";
-import Booking from "../../models/Booking";
-import BookingOffer from "../../models/BookingOffer";
-import ProviderProfile from "../../models/ProviderProfile";
-import User from "../../models/User";
+import Booking from "../../models/Booking.js";
+import BookingOffer from "../../models/BookingOffer.js";
+import ProviderProfile from "../../models/ProviderProfile.js";
+import User from "../../models/User.js";
 
 import {
   validateH3Index,
   getNeighboringH3Cells,
   calculateMaxSearchK,
+  getH3Resolution,
 } from "../h3.service.js";
 
 import { calculateDistanceKm } from "../distance.service.js";
@@ -22,7 +23,7 @@ export const PROVIDER_LOCATION_UPDATE_INTERVAL_MS = 30 * 1000;
 // Backend allows a location to be at most 60 seconds old.
 export const PROVIDER_LOCATION_FRESHNESS_MS = 60 * 1000;
 
-// Provider GPS should not be older than 2 minutes.
+// Provider GPS should not be older than 60 sec.
 export const getProviderLocationCutoff = (now = new Date()) =>
   new Date(now.getTime() - PROVIDER_LOCATION_FRESHNESS_MS);
 
@@ -133,6 +134,14 @@ export const getBookingForProviderMatching = async ({
   ) {
     throw new Error("INVALID_BOOKING_COORDINATES");
   }
+
+  console.log("\n========== H3 DEBUG ==========");
+  console.log("Configured H3 Resolution:", getH3Resolution());
+  console.log("Booking H3 Index:", h3_index);
+  console.log("Booking H3 Valid:", validateH3Index(h3_index));
+  console.log("Booking Latitude:", latitude);
+  console.log("Booking Longitude:", longitude);
+  console.log("================================\n");
 
   if (!validateH3Index(h3_index)) {
     throw new Error("INVALID_BOOKING_H3_INDEX");

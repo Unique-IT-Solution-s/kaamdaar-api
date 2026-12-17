@@ -4,18 +4,10 @@ import { verifyAccessToken } from "../utils/token.js";
 import User from "../models/User.js";
 import UserSession from "../models/UserSession.js";
 
-// ==================================================
-// AUTHENTICATE USER
-// ==================================================
 
 export const authenticateUser = async (req, res, next) => {
   try {
-    // ----------------------------------------------
-    // 1. Get authorization header
-    // ----------------------------------------------
-
     const authorization = req.headers.authorization;
-
     if (!authorization?.startsWith("Bearer ")) {
       return res.status(401).json({
         success: false,
@@ -34,10 +26,6 @@ export const authenticateUser = async (req, res, next) => {
       });
     }
 
-    // ----------------------------------------------
-    // 2. Verify JWT
-    // ----------------------------------------------
-
     const decoded = verifyAccessToken(token);
     // console.log("decoded", decoded);
 
@@ -55,10 +43,6 @@ export const authenticateUser = async (req, res, next) => {
       });
     }
 
-    // ----------------------------------------------
-    // 3. Verify active user session
-    // ----------------------------------------------
-
     const activeSession = await UserSession.findOne({
       _id: decoded.sessionId,
       user_id: decoded.userId,
@@ -74,13 +58,11 @@ export const authenticateUser = async (req, res, next) => {
       });
     }
 
-    // ----------------------------------------------
     // 4. Verify user
-    // ----------------------------------------------
 
     console.log("Decoded token userId:", decoded.userId);
-console.log("Decoded token role:", decoded.role);
-console.log("Connected database:", User.db.name);
+    console.log("Decoded token role:", decoded.role);
+    console.log("Connected database:", User.db.name);
 
     const user = await User.findOne({
       _id: decoded.userId,
@@ -121,10 +103,6 @@ console.log("Connected database:", User.db.name);
       platform: activeSession.platform,
       user,
     };
-
-    // ----------------------------------------------
-    // 7. Continue
-    // ----------------------------------------------
 
     next();
   } catch (error) {

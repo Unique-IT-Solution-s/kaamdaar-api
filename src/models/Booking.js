@@ -261,6 +261,71 @@ const assignmentHistorySchema = new mongoose.Schema(
   { _id: false },
 );
 
+/* ================================
+   BOOKING PROVIDER MATCHING STATE
+================================ */
+
+const bookingMatchingSchema = new mongoose.Schema(
+  {
+    // Unique identifier for one matching attempt.
+    search_id: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+
+    // Persistent matching process state.
+    status: {
+      type: String,
+      enum: ["IDLE", "RUNNING", "ASSIGNED", "COMPLETED", "FAILED", "CANCELLED"],
+      default: "IDLE",
+      required: true,
+    },
+
+    // Current progressive H3 search ring.
+    current_h3_k: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+
+    // Maximum H3 K calculated for the 5 km search.
+    max_search_k: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+
+    // Next scheduled matching round.
+    next_round_at: {
+      type: Date,
+      default: null,
+    },
+
+    // Matching process timestamps.
+    started_at: {
+      type: Date,
+      default: null,
+    },
+
+    completed_at: {
+      type: Date,
+      default: null,
+    },
+
+    // Diagnostic information if matching fails.
+    failure_reason: {
+      type: String,
+      trim: true,
+      maxlength: 500,
+      default: null,
+    },
+  },
+  {
+    _id: false,
+  },
+);
+
 /* ==========================
    4. BOOKING STATUS HISTORY */
 
@@ -538,7 +603,15 @@ const bookingSchema = new mongoose.Schema(
     },
 
     // -------------------------------------
-    // G. PRICING SNAPSHOT
+    // G. PROVIDER MATCHING STATE
+
+    matching: {
+      type: bookingMatchingSchema,
+      default: () => ({}),
+    },
+
+    // -------------------------------------
+    // H. PRICING SNAPSHOT
 
     pricing: {
       type: bookingPricingSchema,
@@ -717,6 +790,17 @@ bookingSchema.index({
   category_id: 1,
   created_at: -1,
 });
+
+// Find matching processes that are due for their next round.
+bookingSchema.index(
+  {
+    "matching.status": 1,
+    "matching.next_round_at": 1,
+  },
+  {
+    name: "matching_recovery_lookup",
+  },
+);
 
 /* =============== 
    8. EXPORT MODEL  */

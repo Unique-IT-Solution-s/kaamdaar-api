@@ -20,4 +20,5 @@ routes.patch("/availability", updateProviderAvailability)
 routes.patch("/updateProviderLocation", updateProviderLocation);
 routes.get("/booking-offers", getProviderBookingOffers)
 
+
 export default routes;
