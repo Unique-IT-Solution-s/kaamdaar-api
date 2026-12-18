@@ -56,9 +56,9 @@ export const generateH3Index = (latitude, longitude) => {
   return latLngToCell(latitude, longitude, H3_RESOLUTION);
 };
 
+
 // --------------------
 // VALIDATE H3 INDEX
-
 
 export const validateH3Index = (h3Index) => {
   if (typeof h3Index !== "string" || !isValidCell(h3Index)) {
