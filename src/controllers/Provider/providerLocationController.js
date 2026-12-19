@@ -15,6 +15,7 @@ export const updateProviderLocation = async (req, res) => {
     }
 
     const body = req.body;
+    // console.log("req.body", req.body);
 
     if (
       !body ||

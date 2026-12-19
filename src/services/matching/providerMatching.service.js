@@ -178,9 +178,8 @@ const getPreviouslyOfferedProviderIds = async (bookingId) => {
   });
 };
 
-/* =========================================
-   5. FIND ELIGIBLE PROVIDER PROFILES
-========================================= */
+/* ===================================
+   5. FIND ELIGIBLE PROVIDER PROFILES */
 
 const findProviderProfilesInH3Cells = async ({
   booking,
@@ -253,9 +252,8 @@ const findProviderProfilesInH3Cells = async ({
   return profiles;
 };
 
-/* =========================================
-   6. VALIDATE PROVIDER USER ACCOUNTS
-========================================= */
+/* ==================================
+   6. VALIDATE PROVIDER USER ACCOUNTS */
 
 /**
  * ProviderProfile alone does not confirm that the
