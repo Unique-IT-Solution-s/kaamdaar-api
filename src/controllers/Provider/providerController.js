@@ -143,7 +143,7 @@ export const logoutProvider = async (req, res) => {
   }
 };
 
-export const createprovider = async (req, res) => {
+export const createProvider = async (req, res) => {
   let session;
   try {
     const { name, mobile, email, display_name, description, experience_years } =

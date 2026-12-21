@@ -77,7 +77,7 @@ const providerDocumentSchema = new mongoose.Schema(
   { _id: true },
 );
 
-/* ================================
+/* ==============================
    2. PROVIDER SERVICE AREA SCHEMA
 ================================ */
 
@@ -121,7 +121,7 @@ const providerServiceAreaSchema = new mongoose.Schema(
   { _id: false },
 );
 
-/* ================================
+/* ==============================
    3. PROVIDER RATING SCHEMA
 ================================ */
 

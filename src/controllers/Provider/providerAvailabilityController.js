@@ -213,7 +213,6 @@ export const updateProviderAvailability = async (req, res) => {
       message = "You are now online and available for bookings.";
     }
 
-    // STEP 10: Send response
     return res.status(200).json({
       success: true,
       code: "AVAILABILITY_UPDATED",

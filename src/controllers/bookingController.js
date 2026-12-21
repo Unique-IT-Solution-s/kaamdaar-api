@@ -1011,9 +1011,6 @@ export const createBooking = async (req, res) => {
       special_instructions,
     } = req.body;
 
-    // ============================================
-    // STEP 3: BASIC VALIDATION
-    // ============================================
 
     if (
       !isValidId(category_id) ||
@@ -1052,9 +1049,7 @@ export const createBooking = async (req, res) => {
       });
     }
 
-    // ============================================
     // STEP 4: ADDRESS INPUT VALIDATION
-    // ============================================
 
     if (address_id && address) {
       return res.status(400).json({
@@ -1079,7 +1074,6 @@ export const createBooking = async (req, res) => {
 
     // ============================================
     // STEP 5: VALIDATE NEW ADDRESS
-    // ============================================
 
     if (address) {
       const addressError = validateNewAddress(address);
@@ -1141,7 +1135,6 @@ export const createBooking = async (req, res) => {
 
     // ============================================
     // STEP 6: VALIDATE BOOKING SCHEDULE
-    // ============================================
 
     const scheduleResult = validateSchedule(booking_type, scheduled_at);
 
@@ -1154,7 +1147,6 @@ export const createBooking = async (req, res) => {
 
     // ============================================
     // STEP 7: RESOLVE NEW ADDRESS
-    // ============================================
 
     let resolvedNewAddress = null;
 
@@ -1273,7 +1265,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 11: FIND CUSTOMER PROFILE
-      // ============================================
 
       const customerProfile = await CustomerProfile.findOne({
         userId: customer._id,
@@ -1302,7 +1293,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 13: VALIDATE SERVICE
-      // ============================================
 
       const service = await Service.findOne({
         _id: service_id,
@@ -1318,7 +1308,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 14: VALIDATE SUBSERVICE
-      // ============================================
 
       const subService = await SubService.findOne({
         _id: sub_service_id,
@@ -1334,7 +1323,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 15: RESOLVE CUSTOMER ADDRESS
-      // ============================================
 
       let selectedAddress;
       let selectedAddressId = null;
@@ -1425,7 +1413,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 16: VALIDATE POST OFFICE
-      // ============================================
 
       if (
         typeof selectedAddress.post_office !== "string" ||
@@ -1436,7 +1423,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 17: VALIDATE CITY
-      // ============================================
 
       const city = await City.findOne({
         _id: selectedAddress.city_id,
@@ -1451,7 +1437,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 18: VALIDATE STATE AND COUNTRY
-      // ============================================
 
       const [state, country] = await Promise.all([
         State.findOne({
@@ -1476,7 +1461,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 19: VALIDATE PIN CODE
-      // ============================================
 
       const pincodeQuery = {
         postal_code: selectedAddress.postal_code,
@@ -1498,7 +1482,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 20: VALIDATE POST OFFICE
-      // ============================================
 
       const normalizePostOfficeName = (value) =>
         value?.trim().replace(/\s+/g, " ").toLowerCase();
@@ -1523,7 +1506,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 21: VALIDATE COORDINATES
-      // ============================================
 
       const hasLatitude =
         selectedAddress.latitude !== undefined &&
@@ -1559,7 +1541,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 22: GENERATE CANONICAL H3 INDEX
-      // ============================================
 
       // Never trust client-provided H3.
       // Recalculate using validated coordinates.
@@ -1580,7 +1561,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 24: RESOLVE SUBSERVICE PRICING
-      // ============================================
 
       const pricing = subService.pricing || {};
 
@@ -1615,7 +1595,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 25: VALIDATE QUANTITY
-      // ============================================
 
       const minQuantity = pricing.min_quantity ?? 1;
 
@@ -1640,7 +1619,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 26: CALCULATE BOOKING PRICE
-      // ============================================
 
       // All monetary amounts are in paise.
 
@@ -1652,7 +1630,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 27: CALCULATE COMMISSION
-      // ============================================
 
       const commissionPercentage = Number(category.commission_percentage ?? 10);
 
@@ -1672,7 +1649,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 28: VALIDATE SERVICE DURATION
-      // ============================================
 
       const serviceDuration = service.estimated_duration_minutes;
 
@@ -1690,7 +1666,6 @@ export const createBooking = async (req, res) => {
 
       // ============================================
       // STEP 29: BUILD BOOKING DOCUMENT
-      // ============================================
 
       const bookingData = {
         booking_number: generateBookingNumber(),
