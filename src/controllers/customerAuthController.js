@@ -29,10 +29,6 @@ const getRefreshCookieOptions = () => ({
   path: "/api/v1/auth",
 });
 
-// ==================================================
-// 1. GET CUSTOMER PROFILE
-// GET /api/v1/customer/profile
-// ==================================================
 
 export const getCustomerProfile = async (req, res) => {
   try {
@@ -86,11 +82,6 @@ export const getCustomerProfile = async (req, res) => {
     });
   }
 };
-
-// ==================================================
-// 2. UPDATE CUSTOMER PROFILE
-// PATCH /api/v1/customer/profile
-// ==================================================
 
 export const updateCustomerProfile = async (req, res) => {
   const userId = getUserId(req);
@@ -475,11 +466,6 @@ export const updateCustomerProfile = async (req, res) => {
   }
 };
 
-// ==================================================
-// 3. LOGOUT CUSTOMER
-// POST /api/v1/auth/logout
-// ==================================================
-
 export const logoutCustomer = async (req, res) => {
   try {
     const userId = getUserId(req);
@@ -514,7 +500,7 @@ export const logoutCustomer = async (req, res) => {
         },
       },
       {
-        new: true,
+        returnDocument : 'after',
       }
     );
 

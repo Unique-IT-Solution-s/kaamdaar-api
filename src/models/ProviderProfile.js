@@ -216,7 +216,6 @@ const providerProfileSchema = new mongoose.Schema(
   {
     // -------------------------------------
     // A. USER REFERENCE
-    // -------------------------------------
 
     userId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -227,7 +226,6 @@ const providerProfileSchema = new mongoose.Schema(
 
     // -------------------------------------
     // B. BASIC PROVIDER INFORMATION
-    // -------------------------------------
 
     provider_type: {
       type: String,
@@ -270,7 +268,6 @@ const providerProfileSchema = new mongoose.Schema(
 
     // -------------------------------------
     // C. PROVIDER APPROVAL
-    // -------------------------------------
 
     approval: {
       status: {
@@ -300,7 +297,6 @@ const providerProfileSchema = new mongoose.Schema(
 
     // -------------------------------------
     // D. KYC VERIFICATION
-    // -------------------------------------
 
     kyc: {
       status: {
@@ -317,7 +313,6 @@ const providerProfileSchema = new mongoose.Schema(
 
     // -------------------------------------
     // E. SERVICES OFFERED
-    // -------------------------------------
 
     service_ids: [
       {
@@ -335,7 +330,6 @@ const providerProfileSchema = new mongoose.Schema(
 
     // -------------------------------------
     // F. PROVIDER SERVICE COVERAGE AREAS
-    // -------------------------------------
 
     service_areas: {
       type: [providerServiceAreaSchema],

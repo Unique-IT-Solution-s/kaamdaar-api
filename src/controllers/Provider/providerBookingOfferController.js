@@ -1,4 +1,4 @@
-import mongoose, { mongo } from "mongoose";
+import mongoose from "mongoose";
 import Booking from "../../models/Booking.js";
 import BookingOffer from "../../models/BookingOffer.js";
 import ProviderProfile from "../../models/ProviderProfile.js";
@@ -46,7 +46,8 @@ export const getProviderBookingOffers = async (req, res) => {
       });
     }
 
-    // STEP :: : Verify provider profile and current availability
+    // STEP 1: Verify provider profile and availability.
+
     const providerProfile = await ProviderProfile.findOne({
       userId: providerId,
     })
@@ -61,7 +62,6 @@ export const getProviderBookingOffers = async (req, res) => {
       });
     }
 
-    // Provider must be online and eligible to accept a new booking
     if (
       providerProfile.is_online !== true ||
       providerProfile.is_accepting_bookings !== true ||
@@ -82,10 +82,12 @@ export const getProviderBookingOffers = async (req, res) => {
       });
     }
 
-    // STEP :: :: Current server time
+    // STEP 2: Current server time.
+
     const now = new Date();
 
-    // STEP :: :: Find provider's active offers and verify their bookings
+    // STEP 3: Find pending offers and verify their bookings.
+
     const results = await BookingOffer.aggregate([
       {
         $match: {
@@ -94,8 +96,6 @@ export const getProviderBookingOffers = async (req, res) => {
           expires_at: { $gt: now },
         },
       },
-
-      // Join the related booking and verify that it is still searchable
       {
         $lookup: {
           from: Booking.collection.name,
@@ -131,21 +131,15 @@ export const getProviderBookingOffers = async (req, res) => {
           as: "booking",
         },
       },
-
-      // Remove offers whose bookings are no longer available
       {
         $unwind: "$booking",
       },
-
-      // Latest offers first
       {
         $sort: {
           offered_at: -1,
           _id: -1,
         },
       },
-
-      // Count and paginate after booking validation
       {
         $facet: {
           metadata: [
@@ -153,7 +147,6 @@ export const getProviderBookingOffers = async (req, res) => {
               $count: "total",
             },
           ],
-
           offers: [
             {
               $skip: skip,
@@ -213,7 +206,8 @@ export const getProviderBookingOffers = async (req, res) => {
       },
     ]);
 
-    // STEP ::: Extract results
+    // STEP 4: Extract results.
+
     const totalOffers = results[0]?.metadata[0]?.total ?? 0;
     const offers = results[0]?.offers ?? [];
 
@@ -249,10 +243,11 @@ const LOCATION_FRESHNESS_MS = 60 * 1000;
 
 class OfferAcceptanceError extends Error {
   constructor(code, message, statusCode = 409) {
-    (super(message),
-      (this.name = "OfferAcceptanceError"),
-      (this.code = code),
-      (this.statusCode = statusCode));
+    super(message);
+
+    this.name = "OfferAcceptanceError";
+    this.code = code;
+    this.statusCode = statusCode;
   }
 }
 
@@ -264,7 +259,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
     return res.status(401).json({
       success: false,
       code: "UNAUTHORIZED",
-      message: "A Valid provider Authentication is required",
+      message: "A valid provider authentication is required.",
     });
   }
 
@@ -272,20 +267,29 @@ export const acceptProviderBookingOffer = async (req, res) => {
     return res.status(400).json({
       success: false,
       code: "INVALID_OFFER_ID",
-      message: "A Valid booking offer id is required",
+      message: "A valid booking offer ID is required.",
     });
   }
 
-  const session = await mongoose.startSession();
+  let session;
 
   let acceptedBooking = null;
   let acceptedOffer = null;
   let cancelledProviderIds = [];
 
   try {
-    await session.startTransaction(async () => {
+    session = await mongoose.startSession();
+
+    await session.withTransaction(async () => {
+      // Reset values in case MongoDB retries this transaction callback.
+
+      acceptedBooking = null;
+      acceptedOffer = null;
+      cancelledProviderIds = [];
+
       const now = new Date();
-      const locationCutoff = new Date(now.gettime() - LOCATION_FRESHNESS_MS);
+
+      const locationCutoff = new Date(now.getTime() - LOCATION_FRESHNESS_MS);
 
       const activeUser = await User.findOne({
         _id: providerId,
@@ -299,13 +303,12 @@ export const acceptProviderBookingOffer = async (req, res) => {
       if (!activeUser) {
         throw new OfferAcceptanceError(
           "PROVIDER_ACCOUNT_UNAVAILABLE",
-          "Your provider account is unavailable or Inactive",
+          "Your provider account is unavailable or inactive.",
           403,
         );
       }
 
-      // STEP :: :: Atomically claim this provider's pending offer.
-      // The expiry check happens inside the database update.
+      // STEP 5: Atomically claim provider's pending offer.
 
       const claimOffer = await BookingOffer.findOneAndUpdate(
         {
@@ -330,26 +333,32 @@ export const acceptProviderBookingOffer = async (req, res) => {
         throw new OfferAcceptanceError(
           "OFFER_NOT_AVAILABLE",
           "This offer is expired, already responded to, or does not belong to you.",
-          400,
+          409,
         );
       }
 
-      // STEP :: :: Reserve the provider atomically.
-      // Require a fresh live location before accepting.
+      // STEP 6: Reserve provider atomically.
+      // Provider must have fresh live GPS location.
 
       const updatedProvider = await ProviderProfile.findOneAndUpdate(
         {
           userId: providerId,
+
           "approval.status": "APPROVED",
           "kyc.status": "APPROVED",
+
           is_online: true,
           is_accepting_bookings: true,
+
           active_booking_id: null,
+
           location_updated_at: {
             $gte: locationCutoff,
             $lte: now,
           },
+
           "current_location.type": "Point",
+
           current_h3_index: {
             $type: "string",
             $ne: "",
@@ -357,12 +366,12 @@ export const acceptProviderBookingOffer = async (req, res) => {
         },
         {
           $set: {
-            active_booking_id: claimedOffer.booking_id,
+            active_booking_id: claimOffer.booking_id,
             is_accepting_bookings: false,
           },
         },
         {
-          new: true,
+          returnDocument : 'after',
           session,
         },
       )
@@ -373,14 +382,16 @@ export const acceptProviderBookingOffer = async (req, res) => {
         throw new OfferAcceptanceError(
           "PROVIDER_NOT_AVAILABLE",
           "You are no longer eligible to accept this booking. Please refresh your availability and location.",
+          409,
         );
       }
 
-      // STEP 4: Atomically assign the booking.
-      // Only one provider can change SEARCHING_PROVIDER to CONFIRMED.
+      // STEP 7: Assign booking to this provider.
+      // Only one provider can assign a SEARCHING_PROVIDER booking.
+
       const updatedBooking = await Booking.findOneAndUpdate(
         {
-          _id: claimedOffer.booking_id,
+          _id: claimOffer.booking_id,
           booking_status: "SEARCHING_PROVIDER",
           provider_id: null,
           booking_type: "INSTANT",
@@ -390,6 +401,8 @@ export const acceptProviderBookingOffer = async (req, res) => {
             provider_id: providerId,
             booking_status: "CONFIRMED",
             confirmed_at: now,
+
+            // Existing field in your Booking schema.
             updated_by: providerId,
 
             "matching.status": "ASSIGNED",
@@ -401,7 +414,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
           $push: {
             assignment_history: {
               provider_id: providerId,
-              offer_id: claimedOffer._id,
+              offer_id: claimOffer._id,
               action: "ACCEPTED",
               reason: "Provider accepted the booking offer.",
               action_at: now,
@@ -417,7 +430,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
           },
         },
         {
-          new: true,
+          returnDocument : "after",
           runValidators: true,
           session,
         },
@@ -427,13 +440,15 @@ export const acceptProviderBookingOffer = async (req, res) => {
         throw new OfferAcceptanceError(
           "BOOKING_NO_LONGER_AVAILABLE",
           "This booking has already been assigned or is no longer available.",
+          409,
         );
       }
 
-      // STEP 5: Find other providers who received this booking offer.
+      // STEP 8: Find other providers who received this booking offer.
+
       const competingOffers = await BookingOffer.find({
-        booking_id: claimedOffer.booking_id,
-        _id: { $ne: claimedOffer._id },
+        booking_id: claimOffer.booking_id,
+        _id: { $ne: claimOffer._id },
         offer_status: "PENDING",
       })
         .select("provider_id")
@@ -444,11 +459,12 @@ export const acceptProviderBookingOffer = async (req, res) => {
         offer.provider_id.toString(),
       );
 
-      // STEP 6: Cancel all competing pending offers.
+      // STEP 9: Cancel all competing pending offers.
+
       await BookingOffer.updateMany(
         {
-          booking_id: claimedOffer.booking_id,
-          _id: { $ne: claimedOffer._id },
+          booking_id: claimOffer.booking_id,
+          _id: { $ne: claimOffer._id },
           offer_status: "PENDING",
         },
         {
@@ -462,17 +478,21 @@ export const acceptProviderBookingOffer = async (req, res) => {
         },
       );
 
+      // Save transaction results for use after commit.
+
       acceptedBooking = updatedBooking;
-      acceptedOffer = claimedOffer;
+      acceptedOffer = claimOffer;
     });
 
-    // STEP 7: Transaction has committed successfully.
+    // STEP 10: Transaction committed successfully.
     // Send Socket.IO events only after successful commit.
+
     const io = req.app.get("io");
 
     if (io) {
       try {
-        // Notify customer that a provider has been assigned.
+        // Notify customer that provider has been assigned.
+
         io.to(`customer_${acceptedBooking.customer_id}`).emit(
           "booking_assigned",
           {
@@ -484,6 +504,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
         );
 
         // Notify winning provider.
+
         io.to(`provider:${providerId}`).emit("booking_offer_accepted", {
           offerId: acceptedOffer._id,
           bookingId: acceptedBooking._id,
@@ -492,6 +513,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
         });
 
         // Notify providers whose offers were cancelled.
+
         for (const competingProviderId of cancelledProviderIds) {
           io.to(`provider:${competingProviderId}`).emit(
             "booking_offer_closed",
@@ -502,7 +524,9 @@ export const acceptProviderBookingOffer = async (req, res) => {
           );
         }
       } catch (socketError) {
-        // Do not report acceptance failure after the DB transaction committed.
+        // Database assignment has already committed.
+        // Do not report failure because of a socket notification error.
+
         console.error(
           "Booking acceptance socket notification error:",
           socketError.message,
@@ -514,6 +538,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
       success: true,
       code: "BOOKING_OFFER_ACCEPTED",
       message: "Booking offer accepted successfully.",
+
       data: {
         offer_id: acceptedOffer._id,
         booking_id: acceptedBooking._id,
@@ -521,6 +546,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
         booking_status: acceptedBooking.booking_status,
         provider_id: acceptedBooking.provider_id,
         confirmed_at: acceptedBooking.confirmed_at,
+
         is_online: true,
         is_accepting_bookings: false,
         has_active_booking: true,
@@ -535,7 +561,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
       });
     }
 
-    console.log("error in accepting booking offer by provider", error.message);
+    console.error("Error accepting booking offer:", error);
 
     return res.status(500).json({
       success: false,
@@ -543,6 +569,205 @@ export const acceptProviderBookingOffer = async (req, res) => {
       message: "Unable to accept this booking offer.",
     });
   } finally {
-    await session.endSession();
+    if (session) {
+      await session.endSession();
+    }
+  }
+};
+
+
+export const rejectProviderBookingOffer = async (req, res) => {
+  const providerId = req.user?.id;
+  const { offerId } = req.params;
+
+  if (!providerId || !mongoose.isValidObjectId(providerId)) {
+    return res.status(401).json({
+      success: false,
+      code: "UNAUTHORIZED",
+      message: "A valid provider authentication is required.",
+    });
+  }
+
+  if (!offerId || !mongoose.isValidObjectId(offerId)) {
+    return res.status(400).json({
+      success: false,
+      code: "INVALID_OFFER_ID",
+      message: "A valid booking offer ID is required.",
+    });
+  }
+
+
+  const body = req.body ?? {};
+  if (
+    typeof body !== "object" ||
+    Array.isArray(body) ||
+    Object.keys(body).some((key) => key !== "rejection_reason")
+  ) {
+    return res.status(400).json({
+      success: false,
+      code: "INVALID_REQUEST_BODY",
+      message: "Only rejection_reason is allowed in the request body.",
+    });
+  }
+
+  let rejectionReason = null;
+
+  if (Object.hasOwn(body, "rejection_reason")) {
+    if (typeof body.rejection_reason !== "string") {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_REJECTION_REASON",
+        message: "Rejection reason must be a string.",
+      });
+    }
+
+    rejectionReason = body.rejection_reason.trim() || null;
+
+    if (rejectionReason && rejectionReason.length > 500) {
+      return res.status(400).json({
+        success: false,
+        code: "REJECTION_REASON_TOO_LONG",
+        message: "Rejection reason cannot exceed 500 characters.",
+      });
+    }
+  }
+
+  let session;
+  let rejectedOffer = null;
+
+  try {
+    session = await mongoose.startSession();
+    await session.withTransaction(async () => {
+      rejectedOffer = null;
+
+      const now = new Date();
+
+      // STEP 5::: Find offer belonging to this provider.
+
+      const existingOffer = await BookingOffer.findOne({
+        _id: offerId,
+        provider_id: providerId,
+      })
+        .session(session)
+        .lean();
+
+      if (!existingOffer) {
+        throw new OfferRejectionError(
+          "OFFER_NOT_FOUND",
+          "Booking offer not found or does not belong to you.",
+          404,
+        );
+      }
+
+      // STEP 6: :: Check offer status.
+
+      if (existingOffer.offer_status !== "PENDING") {
+        throw new OfferRejectionError(
+          "OFFER_ALREADY_RESPONDED",
+          `This offer has already been ${existingOffer.offer_status.toLowerCase()}.`,
+          409,
+        );
+      }
+
+      // STEP 7: Check offer expiry.
+
+      if (existingOffer.expires_at <= now) {
+        throw new OfferRejectionError(
+          "OFFER_EXPIRED",
+          "This booking offer has expired and cannot be rejected.",
+          409,
+        );
+      }
+
+      // STEP 8: Verify booking is still searching.
+
+      const booking = await Booking.findOne({
+        _id: existingOffer.booking_id,
+        booking_status: "SEARCHING_PROVIDER",
+        provider_id: null,
+        booking_type: "INSTANT",
+      })
+        .select("_id booking_status")
+        .session(session)
+        .lean();
+
+      if (!booking) {
+        throw new OfferRejectionError(
+          "BOOKING_NO_LONGER_AVAILABLE",
+          "This booking is no longer available for provider responses.",
+          409,
+        );
+      }
+
+      // STEP 9: Atomically reject the offer.
+      // Recheck status and expiry inside the update itself.
+
+      const updatedOffer = await BookingOffer.findOneAndUpdate(
+        {
+          _id: offerId,
+          provider_id: providerId,
+          offer_status: "PENDING",
+          expires_at: { $gt: now },
+        },
+        {
+          $set: {
+            offer_status: "REJECTED",
+            responded_at: now,
+            rejection_reason: rejectionReason,
+          },
+        },
+        {
+          returnDocument: "after",
+          runValidators: true,
+          session,
+        },
+      ).lean();
+
+      if (!updatedOffer) {
+        throw new OfferRejectionError(
+          "OFFER_NO_LONGER_AVAILABLE",
+          "This offer has expired or has already been responded to.",
+          409,
+        );
+      }
+
+      rejectedOffer = updatedOffer;
+    });
+
+    // STEP 10: Transaction committed successfully.
+
+    return res.status(200).json({
+      success: true,
+      code: "BOOKING_OFFER_REJECTED",
+      message: "Booking offer rejected successfully.",
+
+      data: {
+        offer_id: rejectedOffer._id,
+        booking_id: rejectedOffer.booking_id,
+        offer_status: rejectedOffer.offer_status,
+        rejection_reason: rejectedOffer.rejection_reason,
+        responded_at: rejectedOffer.responded_at,
+      },
+    });
+  } catch (error) {
+    if (error instanceof OfferRejectionError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+      });
+    }
+
+    console.error("Error rejecting provider booking offer:", error);
+
+    return res.status(500).json({
+      success: false,
+      code: "BOOKING_OFFER_REJECT_FAILED",
+      message: "Unable to reject this booking offer.",
+    });
+  } finally {
+    if (session) {
+      await session.endSession();
+    }
   }
 };

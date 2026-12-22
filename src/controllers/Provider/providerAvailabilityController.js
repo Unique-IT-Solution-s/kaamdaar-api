@@ -4,9 +4,7 @@ import User from "../../models/User.js";
 
 export const updateProviderAvailability = async (req, res) => {
   try {
-    // STEP 1: Validate authenticated provider ID
     const providerId = req.user?.id;
-
     if (!providerId || !mongoose.isValidObjectId(providerId)) {
       return res.status(401).json({
         success: false,
@@ -15,9 +13,7 @@ export const updateProviderAvailability = async (req, res) => {
       });
     }
 
-    // STEP 2: Validate request payload
     const body = req.body || {};
-
     if (Object.keys(body).length !== 1 || typeof body.is_online !== "boolean") {
       return res.status(400).json({
         success: false,
@@ -28,7 +24,6 @@ export const updateProviderAvailability = async (req, res) => {
 
     const { is_online } = body;
 
-    // STEP 3: Verify provider account
     const user = await User.findOne({
       _id: providerId,
       user_type: "PROVIDER",
@@ -45,7 +40,6 @@ export const updateProviderAvailability = async (req, res) => {
       });
     }
 
-    // STEP 4: Fetch provider profile
     const providerProfile = await ProviderProfile.findOne({
       userId: providerId,
     })
@@ -53,7 +47,6 @@ export const updateProviderAvailability = async (req, res) => {
         "_id approval kyc service_ids sub_service_ids service_areas active_booking_id",
       )
       .lean();
-
     if (!providerProfile) {
       return res.status(404).json({
         success: false,
@@ -62,7 +55,6 @@ export const updateProviderAvailability = async (req, res) => {
       });
     }
 
-    // STEP 5: Validate eligibility before going online
     if (is_online === true) {
       if (providerProfile.approval?.status !== "APPROVED") {
         return res.status(403).json({
@@ -102,7 +94,6 @@ export const updateProviderAvailability = async (req, res) => {
         });
       }
 
-      // STEP 6: Validate provider service coverage
       const hasValidServiceArea =
         Array.isArray(providerProfile.service_areas) &&
         providerProfile.service_areas.some((area) => {
@@ -126,7 +117,7 @@ export const updateProviderAvailability = async (req, res) => {
       }
     }
 
-    // STEP 7: Prepare atomic update filter
+    // STEP :: :: Prepare atomic update filter
     const filter = {
       userId: providerId,
     };
@@ -161,7 +152,7 @@ export const updateProviderAvailability = async (req, res) => {
       });
     }
 
-    // STEP 8: Update availability atomically
+    // STEP :: :: Update availability atomically
     const updatedProfile = await ProviderProfile.findOneAndUpdate(
       filter,
       [

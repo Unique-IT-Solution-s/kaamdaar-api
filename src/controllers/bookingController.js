@@ -2979,7 +2979,7 @@ export const rescheduleCustomerBooking = async (req, res) => {
         },
       },
       {
-        new: true,
+        returnDocument : 'after',
         runValidators: true,
       },
     ).lean();
