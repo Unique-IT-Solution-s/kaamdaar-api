@@ -19,6 +19,7 @@ import adminCategoryRoutes from "./src/routes/Admin/category.routes.js";
 import adminServiceRoutes from "./src/routes/Admin/service.routes.js";
 import adminSubServiceRoutes from "./src/routes/Admin/subService.routes.js";
 import adminCatalogueRoutes from "./src/routes/Admin/adminCatalogue.routes.js";
+import adminProviderRoutes from "./src/routes/Admin/adminProvider.routes.js"
 
 import providerRoutes from "./src/routes/provider/providerRoutes.js";
 
@@ -67,6 +68,7 @@ app.use("/api/v1/admin/categories", adminCategoryRoutes);
 app.use("/api/v1/admin/catalogue", adminCatalogueRoutes);
 app.use("/api/v1/admin/services", adminServiceRoutes);
 app.use("/api/v1/admin/subservices", adminSubServiceRoutes);
+app.use("/api/v1/admin/providers", adminProviderRoutes)
 
 app.use("/api/v1", authenticatedRoutes);
 app.use("/api/v1/customer", customerAddressRoutes);

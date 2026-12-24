@@ -659,8 +659,7 @@ export const rejectProviderBookingOffer = async (req, res) => {
         );
       }
 
-      // STEP 6: :: Check offer status.
-
+      // STEP 6: :: Check offer status 
       if (existingOffer.offer_status !== "PENDING") {
         throw new OfferRejectionError(
           "OFFER_ALREADY_RESPONDED",
@@ -670,7 +669,6 @@ export const rejectProviderBookingOffer = async (req, res) => {
       }
 
       // STEP 7: Check offer expiry.
-
       if (existingOffer.expires_at <= now) {
         throw new OfferRejectionError(
           "OFFER_EXPIRED",
@@ -680,7 +678,6 @@ export const rejectProviderBookingOffer = async (req, res) => {
       }
 
       // STEP 8: Verify booking is still searching.
-
       const booking = await Booking.findOne({
         _id: existingOffer.booking_id,
         booking_status: "SEARCHING_PROVIDER",
@@ -701,7 +698,6 @@ export const rejectProviderBookingOffer = async (req, res) => {
 
       // STEP 9: Atomically reject the offer.
       // Recheck status and expiry inside the update itself.
-
       const updatedOffer = await BookingOffer.findOneAndUpdate(
         {
           _id: offerId,
@@ -733,8 +729,6 @@ export const rejectProviderBookingOffer = async (req, res) => {
 
       rejectedOffer = updatedOffer;
     });
-
-    // STEP 10: Transaction committed successfully.
 
     return res.status(200).json({
       success: true,

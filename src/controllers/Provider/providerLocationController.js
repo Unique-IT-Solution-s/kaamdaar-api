@@ -1,7 +1,6 @@
 import mongoose from "mongoose";
-import User from "../../models/User.js";
 import ProviderProfile from "../../models/ProviderProfile.js";
-import { generateH3Index } from "../../services/h3.service.js";
+import { generateH3Index, validateH3Index } from "../../services/h3.service.js";
 
 export const updateProviderLocation = async (req, res) => {
   try {
@@ -9,14 +8,12 @@ export const updateProviderLocation = async (req, res) => {
     if (!providerId || !mongoose.isValidObjectId(providerId)) {
       return res.status(401).json({
         success: false,
-        code: "UNAUTHORIZED",
+        code: "INVALID_AUTH_SESSION",
         message: "A valid provider authentication is required.",
       });
     }
 
     const body = req.body;
-    // console.log("req.body", req.body);
-
     if (
       !body ||
       typeof body !== "object" ||
@@ -33,7 +30,6 @@ export const updateProviderLocation = async (req, res) => {
     }
 
     const { latitude, longitude } = body;
-
     if (
       typeof latitude !== "number" ||
       typeof longitude !== "number" ||
@@ -63,30 +59,34 @@ export const updateProviderLocation = async (req, res) => {
       });
     }
 
-    const user = await User.findOne({
-      _id: providerId,
-      user_type: "PROVIDER",
-      account_status: "ACTIVE",
-    })
-      .select("_id")
-      .lean();
+    const providerProfileExists = await ProviderProfile.exists({
+      userId: providerId,
+    });
 
-    if (!user) {
-      return res.status(403).json({
+    if (!providerProfileExists) {
+      return res.status(404).json({
         success: false,
-        code: "PROVIDER_ACCOUNT_UNAVAILABLE",
-        message: "Provider account is unavailable or inactive.",
+        code: "PROVIDER_PROFILE_NOT_FOUND",
+        message: "Provider profile not found.",
       });
     }
 
-    // STEP ::: Generate H3 index from live GPS coordinates
     const currentH3Index = generateH3Index(latitude, longitude);
 
-    // STEP 8: Update live location and H3 index together
+    if (!validateH3Index(currentH3Index)) {
+      throw new Error("Generated H3 index is invalid.");
+    }
+
+    if (typeof currentH3Index !== "string" || !currentH3Index.trim()) {
+      throw new Error("H3 index generation failed.");
+    }
+
+    // STEP 8: Save live location and H3 index atomically
+    const now = new Date();
+
     const updatedProfile = await ProviderProfile.findOneAndUpdate(
       {
         userId: providerId,
-        is_online: true,
       },
       {
         $set: {
@@ -95,7 +95,7 @@ export const updateProviderLocation = async (req, res) => {
             coordinates: [longitude, latitude],
           },
           current_h3_index: currentH3Index,
-          location_updated_at: new Date(),
+          location_updated_at: now,
         },
       },
       {
@@ -107,28 +107,16 @@ export const updateProviderLocation = async (req, res) => {
           current_h3_index: 1,
           location_updated_at: 1,
           is_online: 1,
+          is_accepting_bookings: 1,
         },
       },
     ).lean();
 
-    // STEP 9: Handle missing profile or offline provider
     if (!updatedProfile) {
-      const profileExists = await ProviderProfile.exists({
-        userId: providerId,
-      });
-
-      if (!profileExists) {
-        return res.status(404).json({
-          success: false,
-          code: "PROVIDER_PROFILE_NOT_FOUND",
-          message: "Provider profile not found.",
-        });
-      }
-
-      return res.status(403).json({
+      return res.status(404).json({
         success: false,
-        code: "PROVIDER_OFFLINE",
-        message: "You must be online to update your live location.",
+        code: "PROVIDER_PROFILE_NOT_FOUND",
+        message: "Provider profile not found.",
       });
     }
 
@@ -141,10 +129,12 @@ export const updateProviderLocation = async (req, res) => {
         longitude: updatedProfile.current_location.coordinates[0],
         current_h3_index: updatedProfile.current_h3_index,
         location_updated_at: updatedProfile.location_updated_at,
+        is_online: updatedProfile.is_online,
+        is_accepting_bookings: updatedProfile.is_accepting_bookings,
       },
     });
   } catch (error) {
-    console.error("Update provider location error:", error);
+    console.error("Update Provider Location Error:", error);
 
     return res.status(500).json({
       success: false,

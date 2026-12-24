@@ -1,5 +1,24 @@
 import mongoose from "mongoose";
 
+// Profile Image schema
+
+const profileImageSchema = new mongoose.Schema(
+  {
+    url: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+
+    public_id: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+  },
+  { _id: false },
+);
+
 const userSchema = new mongoose.Schema(
   {
     name: {
@@ -63,14 +82,8 @@ const userSchema = new mongoose.Schema(
     },
 
     profile_image: {
-      url: {
-        type: String,
-        default: null,
-      },
-      public_id: {
-        type: String,
-        default: null,
-      },
+      type: profileImageSchema,
+      default: null,
     },
 
     profile_completed: {

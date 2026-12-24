@@ -60,16 +60,16 @@ export const authenticateUser = async (req, res, next) => {
 
     // 4. Verify user
 
-    console.log("Decoded token userId:", decoded.userId);
-    console.log("Decoded token role:", decoded.role);
-    console.log("Connected database:", User.db.name);
+    // console.log("Decoded token userId:", decoded.userId);
+    // console.log("Decoded token role:", decoded.role);
+    // console.log("Connected database:", User.db.name);
 
     const user = await User.findOne({
       _id: decoded.userId,
       account_status: "ACTIVE",
     }).select("-__v");
 
-    console.log("User found:", user);
+    // console.log("User found:", user);
 
     if (!user) {
       return res.status(401).json({
@@ -124,7 +124,7 @@ export const authenticateUser = async (req, res, next) => {
 
     console.error("Authentication middleware error:", error);
 
-    return res.status(401).json({
+    return res.status(500).json({
       success: false,
       code: "AUTHENTICATION_FAILED",
       message: "Authentication failed. Please log in again.",
