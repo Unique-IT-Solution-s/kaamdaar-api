@@ -193,6 +193,13 @@ bookingOfferSchema.index({
   expires_at: 1,
 });
 
+bookingOfferSchema.index({
+  provider_id : 1, 
+  offer_status : 1, 
+  offered_at : -1,
+  _id : -1
+})
+
 // Find offers that have expired and need processing.
 
 bookingOfferSchema.index({

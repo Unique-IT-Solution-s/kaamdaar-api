@@ -4,35 +4,44 @@ import BookingOffer from "../../models/BookingOffer.js";
 import ProviderProfile from "../../models/ProviderProfile.js";
 import User from "../../models/User.js";
 
+import { validateH3Index } from "../../services/h3.service.js";
+
+const LOCATION_MAX_AGE_MS = 2 * 60 * 1000;
+
 export const getProviderBookingOffers = async (req, res) => {
   try {
     const providerId = req.user?.id;
     if (!providerId || !mongoose.isValidObjectId(providerId)) {
       return res.status(401).json({
         success: false,
-        code: "UNAUTHORIZED",
+        code: "INVALID_AUTH_SESSION",
         message: "A valid provider authentication is required.",
       });
     }
 
     const { page = "1", limit = "10" } = req.query;
-    const pageNumber = Number(page);
-    const limitNumber = Number(limit);
+    const isValidPositiveInteger = (value) =>
+      typeof value === "string" &&
+      /^[1-9]\d*$/.test(value) &&
+      Number.isSafeInteger(Number(value));
 
-    if (
-      typeof page !== "string" ||
-      typeof limit !== "string" ||
-      !Number.isSafeInteger(pageNumber) ||
-      pageNumber < 1 ||
-      !Number.isSafeInteger(limitNumber) ||
-      limitNumber < 1 ||
-      limitNumber > 100
-    ) {
+    if (!isValidPositiveInteger(page) || !isValidPositiveInteger(limit)) {
       return res.status(400).json({
         success: false,
         code: "INVALID_PAGINATION",
         message:
-          "Page must be a positive integer and limit must be between 1 and 100.",
+          "Page must be a positive integer and limit must be a positive integer.",
+      });
+    }
+
+    const pageNumber = Number(page);
+    const limitNumber = Number(limit);
+
+    if (limitNumber > 100) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_PAGINATION_LIMIT",
+        message: "Limit cannot exceed 100.",
       });
     }
 
@@ -42,16 +51,25 @@ export const getProviderBookingOffers = async (req, res) => {
       return res.status(400).json({
         success: false,
         code: "INVALID_PAGINATION",
-        message: "Invalid pagination values.",
+        message: "Pagination values are too large.",
       });
     }
-
-    // STEP 1: Verify provider profile and availability.
 
     const providerProfile = await ProviderProfile.findOne({
       userId: providerId,
     })
-      .select("is_online is_accepting_bookings active_booking_id")
+      .select(
+        `
+        is_online
+        is_accepting_bookings
+        active_booking_id
+        approval.status
+        kyc.status
+        current_location
+        current_h3_index
+        location_updated_at
+      `,
+      )
       .lean();
 
     if (!providerProfile) {
@@ -61,6 +79,10 @@ export const getProviderBookingOffers = async (req, res) => {
         message: "Provider profile not found.",
       });
     }
+
+    // -----------------------------------------
+    // 4. PROVIDER AVAILABILITY VALIDATION
+    // -----------------------------------------
 
     if (
       providerProfile.is_online !== true ||
@@ -82,13 +104,96 @@ export const getProviderBookingOffers = async (req, res) => {
       });
     }
 
-    // STEP 2: Current server time.
+    if (
+      providerProfile.approval?.status !== "APPROVED" ||
+      providerProfile.kyc?.status !== "APPROVED"
+    ) {
+      return res.status(200).json({
+        success: true,
+        code: "PROVIDER_VERIFICATION_INCOMPLETE",
+        message: "Your provider verification is not currently approved.",
+        data: [],
+        pagination: {
+          total: 0,
+          page: pageNumber,
+          limit: limitNumber,
+          total_pages: 0,
+        },
+      });
+    }
+
+    // -----------------------------------------
+    // :: :. LOCATION VALIDATION
+    // -----------------------------------------
+
+    const coordinates = providerProfile.current_location?.coordinates;
+
+    const hasValidLocation =
+      providerProfile.current_location?.type === "Point" &&
+      Array.isArray(coordinates) &&
+      coordinates.length === 2 &&
+      Number.isFinite(coordinates[0]) &&
+      Number.isFinite(coordinates[1]) &&
+      coordinates[0] >= -180 &&
+      coordinates[0] <= 180 &&
+      coordinates[1] >= -90 &&
+      coordinates[1] <= 90;
+
+    if (
+      !hasValidLocation ||
+      !validateH3Index(providerProfile.current_h3_index)
+    ) {
+      return res.status(200).json({
+        success: true,
+        code: "PROVIDER_LOCATION_INVALID",
+        message: "Please refresh your location to receive booking offers.",
+        data: [],
+        pagination: {
+          total: 0,
+          page: pageNumber,
+          limit: limitNumber,
+          total_pages: 0,
+        },
+      });
+    }
+
+    // -----------------------------------------
+    // 7. LOCATION FRESHNESS VALIDATION
+    // -----------------------------------------
 
     const now = new Date();
 
-    // STEP 3: Find pending offers and verify their bookings.
+    const locationUpdatedAt = providerProfile.location_updated_at
+      ? new Date(providerProfile.location_updated_at).getTime()
+      : NaN;
+
+    const locationAge = now.getTime() - locationUpdatedAt;
+
+    if (
+      !Number.isFinite(locationUpdatedAt) ||
+      locationAge < 0 ||
+      locationAge > LOCATION_MAX_AGE_MS
+    ) {
+      return res.status(200).json({
+        success: true,
+        code: "PROVIDER_LOCATION_STALE",
+        message: "Your location is outdated. Please refresh your location.",
+        data: [],
+        pagination: {
+          total: 0,
+          page: pageNumber,
+          limit: limitNumber,
+          total_pages: 0,
+        },
+      });
+    }
+
+    // -----------------------------------------
+    // 8. FETCH ACTIVE BOOKING OFFERS
+    // -----------------------------------------
 
     const results = await BookingOffer.aggregate([
+      // Match this provider's active offers only.
       {
         $match: {
           provider_id: new mongoose.Types.ObjectId(providerId),
@@ -96,6 +201,16 @@ export const getProviderBookingOffers = async (req, res) => {
           expires_at: { $gt: now },
         },
       },
+
+      // Sort before lookup to help MongoDB use an index.
+      {
+        $sort: {
+          offered_at: -1,
+          _id: -1,
+        },
+      },
+
+      // Verify that the related booking is still searchable.
       {
         $lookup: {
           from: Booking.collection.name,
@@ -131,15 +246,13 @@ export const getProviderBookingOffers = async (req, res) => {
           as: "booking",
         },
       },
+
+      // Remove offers with unavailable bookings.
       {
         $unwind: "$booking",
       },
-      {
-        $sort: {
-          offered_at: -1,
-          _id: -1,
-        },
-      },
+
+      // Count valid offers and paginate.
       {
         $facet: {
           metadata: [
@@ -147,6 +260,7 @@ export const getProviderBookingOffers = async (req, res) => {
               $count: "total",
             },
           ],
+
           offers: [
             {
               $skip: skip,
@@ -206,7 +320,9 @@ export const getProviderBookingOffers = async (req, res) => {
       },
     ]);
 
-    // STEP 4: Extract results.
+    // -----------------------------------------
+    // 9. EXTRACT RESULTS
+    // -----------------------------------------
 
     const totalOffers = results[0]?.metadata[0]?.total ?? 0;
     const offers = results[0]?.offers ?? [];
@@ -214,6 +330,7 @@ export const getProviderBookingOffers = async (req, res) => {
     return res.status(200).json({
       success: true,
       code: "PROVIDER_BOOKING_OFFERS_FETCHED",
+
       message:
         totalOffers > 0
           ? "Booking offers fetched successfully."
@@ -229,7 +346,7 @@ export const getProviderBookingOffers = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Get provider booking offers error:", error);
+    console.error("Get Provider Booking Offers Error:", error);
 
     return res.status(500).json({
       success: false,
@@ -263,7 +380,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
     });
   }
 
-  if (!offerId || !mongoose.isValidObjectId(offerId)) {
+  if (!offerId || !mongoose.isObjectIdOrHexString(offerId)) {
     return res.status(400).json({
       success: false,
       code: "INVALID_OFFER_ID",
@@ -371,7 +488,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
           },
         },
         {
-          returnDocument : 'after',
+          returnDocument: "after",
           session,
         },
       )
@@ -430,7 +547,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
           },
         },
         {
-          returnDocument : "after",
+          returnDocument: "after",
           runValidators: true,
           session,
         },
@@ -576,19 +693,20 @@ export const acceptProviderBookingOffer = async (req, res) => {
 };
 
 
+
 export const rejectProviderBookingOffer = async (req, res) => {
   const providerId = req.user?.id;
   const { offerId } = req.params;
 
-  if (!providerId || !mongoose.isValidObjectId(providerId)) {
+  if (!providerId || !mongoose.isObjectIdOrHexString(providerId)) {
     return res.status(401).json({
       success: false,
       code: "UNAUTHORIZED",
-      message: "A valid provider authentication is required.",
+      message: "Valid provider authentication is required.",
     });
   }
 
-  if (!offerId || !mongoose.isValidObjectId(offerId)) {
+  if (!offerId || !mongoose.isObjectIdOrHexString(offerId)) {
     return res.status(400).json({
       success: false,
       code: "INVALID_OFFER_ID",
@@ -596,24 +714,38 @@ export const rejectProviderBookingOffer = async (req, res) => {
     });
   }
 
-
-  const body = req.body ?? {};
+  const body = req.body;
   if (
-    typeof body !== "object" ||
-    Array.isArray(body) ||
-    Object.keys(body).some((key) => key !== "rejection_reason")
+    body !== undefined &&
+    (body === null || typeof body !== "object" || Array.isArray(body))
   ) {
     return res.status(400).json({
       success: false,
       code: "INVALID_REQUEST_BODY",
-      message: "Only rejection_reason is allowed in the request body.",
+      message: "Request body must be a valid JSON object.",
+    });
+  }
+
+  const requestBody = body ?? {};
+  const allowedFields = ["rejection_reason"];
+
+  const unexpectedFields = Object.keys(requestBody).filter(
+    (key) => !allowedFields.includes(key),
+  );
+
+  if (unexpectedFields.length > 0) {
+    return res.status(400).json({
+      success: false,
+      code: "INVALID_REQUEST_BODY",
+      message: "Only rejection_reason is allowed.",
+      unexpected_fields: unexpectedFields,
     });
   }
 
   let rejectionReason = null;
 
-  if (Object.hasOwn(body, "rejection_reason")) {
-    if (typeof body.rejection_reason !== "string") {
+  if (Object.prototype.hasOwnProperty.call(requestBody, "rejection_reason")) {
+    if (typeof requestBody.rejection_reason !== "string") {
       return res.status(400).json({
         success: false,
         code: "INVALID_REJECTION_REASON",
@@ -621,33 +753,41 @@ export const rejectProviderBookingOffer = async (req, res) => {
       });
     }
 
-    rejectionReason = body.rejection_reason.trim() || null;
+    rejectionReason = requestBody.rejection_reason.trim();
 
-    if (rejectionReason && rejectionReason.length > 500) {
+    if (rejectionReason.length > 500) {
       return res.status(400).json({
         success: false,
         code: "REJECTION_REASON_TOO_LONG",
         message: "Rejection reason cannot exceed 500 characters.",
       });
     }
+
+    // Empty reason is allowed and stored as null.
+    rejectionReason = rejectionReason || null;
   }
 
   let session;
+
   let rejectedOffer = null;
 
   try {
+
     session = await mongoose.startSession();
+
     await session.withTransaction(async () => {
       rejectedOffer = null;
 
-      const now = new Date();
+      const providerObjectId = new mongoose.Types.ObjectId(providerId);
 
-      // STEP 5::: Find offer belonging to this provider.
+      const offerObjectId = new mongoose.Types.ObjectId(offerId);
+
 
       const existingOffer = await BookingOffer.findOne({
-        _id: offerId,
-        provider_id: providerId,
+        _id: offerObjectId,
+        provider_id: providerObjectId,
       })
+        .select("_id booking_id provider_id offer_status expires_at")
         .session(session)
         .lean();
 
@@ -659,17 +799,34 @@ export const rejectProviderBookingOffer = async (req, res) => {
         );
       }
 
-      // STEP 6: :: Check offer status 
+      // -----------------------------------------------
+      // STEP 7: Verify offer status
+      // -----------------------------------------------
+
       if (existingOffer.offer_status !== "PENDING") {
         throw new OfferRejectionError(
           "OFFER_ALREADY_RESPONDED",
-          `This offer has already been ${existingOffer.offer_status.toLowerCase()}.`,
+          `This offer is already ${existingOffer.offer_status.toLowerCase()}.`,
           409,
         );
       }
 
-      // STEP 7: Check offer expiry.
-      if (existingOffer.expires_at <= now) {
+      // -----------------------------------------------
+      // STEP 8: Check offer expiry
+      // -----------------------------------------------
+
+      if (
+        !(existingOffer.expires_at instanceof Date) ||
+        Number.isNaN(existingOffer.expires_at.getTime())
+      ) {
+        throw new OfferRejectionError(
+          "INVALID_OFFER_EXPIRY",
+          "The booking offer has an invalid expiry time.",
+          409,
+        );
+      }
+
+      if (existingOffer.expires_at <= new Date()) {
         throw new OfferRejectionError(
           "OFFER_EXPIRED",
           "This booking offer has expired and cannot be rejected.",
@@ -677,47 +834,63 @@ export const rejectProviderBookingOffer = async (req, res) => {
         );
       }
 
-      // STEP 8: Verify booking is still searching.
+      // -----------------------------------------------
+      // STEP 9: Verify booking availability
+      // -----------------------------------------------
+
       const booking = await Booking.findOne({
         _id: existingOffer.booking_id,
         booking_status: "SEARCHING_PROVIDER",
         provider_id: null,
         booking_type: "INSTANT",
       })
-        .select("_id booking_status")
+        .select("_id booking_status booking_type")
         .session(session)
         .lean();
 
       if (!booking) {
         throw new OfferRejectionError(
           "BOOKING_NO_LONGER_AVAILABLE",
-          "This booking is no longer available for provider responses.",
+          "This instant booking is no longer available for provider responses.",
           409,
         );
       }
 
-      // STEP 9: Atomically reject the offer.
-      // Recheck status and expiry inside the update itself.
+      // -----------------------------------------------
+      // STEP 10: Atomically reject the offer
+      // -----------------------------------------------
+
+      // Generate a fresh timestamp immediately before
+      // the conditional update to prevent accepting an
+      // offer whose expiry has passed during processing.
+
+      const responseAt = new Date();
+
       const updatedOffer = await BookingOffer.findOneAndUpdate(
         {
-          _id: offerId,
-          provider_id: providerId,
+          _id: offerObjectId,
+          provider_id: providerObjectId,
+          booking_id: existingOffer.booking_id,
           offer_status: "PENDING",
-          expires_at: { $gt: now },
+          expires_at: { $gt: responseAt },
         },
         {
           $set: {
             offer_status: "REJECTED",
-            responded_at: now,
+            responded_at: responseAt,
             rejection_reason: rejectionReason,
           },
         },
         {
-          returnDocument: "after",
+          returnDocument : 'after',
           runValidators: true,
           session,
         },
-      ).lean();
+      )
+        .select(
+          "_id booking_id provider_id offer_status rejection_reason responded_at",
+        )
+        .lean();
 
       if (!updatedOffer) {
         throw new OfferRejectionError(
@@ -729,6 +902,7 @@ export const rejectProviderBookingOffer = async (req, res) => {
 
       rejectedOffer = updatedOffer;
     });
+
 
     return res.status(200).json({
       success: true,
@@ -752,7 +926,7 @@ export const rejectProviderBookingOffer = async (req, res) => {
       });
     }
 
-    console.error("Error rejecting provider booking offer:", error);
+    console.error("Error rejecting provider booking offer:", error.message);
 
     return res.status(500).json({
       success: false,

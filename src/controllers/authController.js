@@ -1290,7 +1290,7 @@ export const getMeController = async (req, res) => {
           is_default: true,
         })
           .select(
-            "label address_line1 address_line2 landmark city_id postal_code latitude longitude",
+            "label address_line1 address_line2 landmark city_id getLocationByPincodelatitude longitude",
           )
           .lean();
       }

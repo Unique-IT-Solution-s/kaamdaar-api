@@ -6,6 +6,7 @@ const formatLocationResponse = (pincode, city, state, country, source) => ({
   source,
 
   data: {
+    pincode_id: pincode._id,
     postal_code: pincode.postal_code,
 
     city: {
@@ -34,7 +35,6 @@ const formatLocationResponse = (pincode, city, state, country, source) => ({
 export const getLocationByPincode = async (req, res) => {
   try {
     const { postalCode } = req.params;
-
     if (
       typeof postalCode !== "string" ||
       !/^[1-9][0-9]{5}$/.test(postalCode.trim())
