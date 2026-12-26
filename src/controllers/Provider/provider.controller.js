@@ -157,6 +157,7 @@ export const logoutProvider = async (req, res) => {
         return;
       }
 
+      
       // 2.4 Check whether another active session exists
       const otherActiveSession = await UserSession.exists({
         user_id: userId,
