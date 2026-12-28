@@ -1,67 +1,73 @@
 import mongoose from "mongoose";
+
 import { startProviderMatching } from "../../../services/matching/providerMatching.orchestrator.js";
 
 export const findProvidersForBooking = async (req, res) => {
   try {
+    // =========================================
+    // 1. AUTHENTICATION & AUTHORIZATION CHECK
+    // =========================================
+
     if (req.user?.role !== "CUSTOMER") {
-      return res.status(401).json({
+      return res.status(403).json({
         success: false,
         code: "CUSTOMER_ACCESS_REQUIRED",
-        message: "Only customer can start finding provider",
+        message: "Only customers can start provider matching.",
       });
     }
 
     const customerId = req.user?.id;
 
+    if (!mongoose.isObjectIdOrHexString(customerId)) {
+      return res.status(401).json({
+        success: false,
+        code: "INVALID_CUSTOMER_ID",
+        message: "Customer authentication information is invalid.",
+      });
+    }
+
+    // =========================================
+    // 2. REQUEST PARAMETER VALIDATION
+    // =========================================
+
     const { bookingId } = req.params;
-    console.log("bookingId", bookingId);
-    if (!bookingId || !mongoose.isValidObjectId(bookingId)) {
+
+    if (!mongoose.isObjectIdOrHexString(bookingId)) {
       return res.status(400).json({
         success: false,
         code: "INVALID_BOOKING_ID",
-        message: "Please provider a valid booking id.",
+        message: "Please provide a valid booking ID.",
       });
     }
 
-
-    if (!mongoose.isValidObjectId(customerId)) {
-      return res.status(400).json({
-        success: false,
-        code: "Invalid_CUSTOMER_ID",
-        message: "customer authentication information is Invalid",
-      });
-    }
-
-    // 3. SOCKET.IO VALIDATION
-    // ========================
+    // =========================================
+    // 3. SOCKET.IO AVAILABILITY CHECK
+    // =========================================
 
     const io = req.app.get("io");
+
     if (!io) {
       return res.status(503).json({
         success: false,
         code: "SOCKET_SERVICE_UNAVAILABLE",
         message:
-          "Provider matching is temporarily unavailable, please try again later ",
+          "Provider matching is temporarily unavailable. Please try again later.",
       });
     }
 
+    // =========================================
     // 4. START PROVIDER MATCHING
     // =========================================
-
-    // The orchestration service will:
-    // - Validate booking ownership and status.
-    // - Prevent duplicate matching requests.
-    // - Start progressive H3 search.
-    // - Create provider offers.
-    // - Emit Socket.IO events.
-    // - Handle offer expiry and next search rounds.
-    // - Stop when a provider is assigned or search completes.
 
     const result = await startProviderMatching({
       bookingId,
       customerId,
       io,
     });
+
+    // =========================================
+    // 5. SUCCESS RESPONSE
+    // =========================================
 
     return res.status(202).json({
       success: true,
@@ -70,10 +76,14 @@ export const findProvidersForBooking = async (req, res) => {
       data: result,
     });
   } catch (error) {
-    console.log("Error in finding provider for booking", error.message);
+    // =========================================
+    // 6. ERROR HANDLING
+    // =========================================
 
-    // :: : EXPECTED BUSINESS ERROR HANDLING
-    // ===================================
+    // Use error.code when available, otherwise fall back to error.message.
+    const errorCode = error.code || error.message;
+
+    // Expected business errors.
     const errorResponses = {
       BOOKING_NOT_FOUND: {
         status: 404,
@@ -103,7 +113,7 @@ export const findProvidersForBooking = async (req, res) => {
 
       INVALID_BOOKING_LOCATION: {
         status: 422,
-        message: "Booking location is invalid.",
+        message: "Booking location information is invalid.",
       },
 
       INVALID_BOOKING_H3_INDEX: {
@@ -115,22 +125,40 @@ export const findProvidersForBooking = async (req, res) => {
         status: 409,
         message: "Provider matching is already in progress for this booking.",
       },
+
+      MAXIMUM_SEARCH_RADIUS_REACHED: {
+        status: 409,
+        message: "The maximum provider search radius has already been reached.",
+      },
+
+      INVALID_BOOKING_ID: {
+        status: 400,
+        message: "Please provide a valid booking ID.",
+      },
+
+      INVALID_CUSTOMER_ID: {
+        status: 401,
+        message: "Customer authentication information is invalid.",
+      },
     };
 
-    const knownError = errorResponses[error.message];
+    const knownError = errorResponses[errorCode];
 
     if (knownError) {
       return res.status(knownError.status).json({
         success: false,
-        code: error.message,
+        code: errorCode,
         message: knownError.message,
       });
     }
 
+    // Unexpected server errors.
+    console.error("Error in findProvidersForBooking:", error.message);
+
     return res.status(500).json({
       success: false,
       code: "PROVIDER_MATCHING_FAILED",
-      message: "You are unable to find the provider. please try again later",
+      message: "Unable to start provider matching. Please try again later.",
     });
   }
 };

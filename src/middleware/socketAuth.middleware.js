@@ -11,8 +11,6 @@ export const socketAuthenticateUser = async (socket, next) => {
   try {
     // ====================================
     // 1. EXTRACT ACCESS TOKEN
-    // ====================================
-
     const token = socket.handshake.auth?.accessToken;
 
     if (typeof token !== "string" || !token.trim()) {
@@ -21,7 +19,6 @@ export const socketAuthenticateUser = async (socket, next) => {
 
     // ====================================
     // 2. VERIFY JWT TOKEN
-    // ====================================
 
     const decoded = verifyAccessToken(token);
 
@@ -43,7 +40,8 @@ export const socketAuthenticateUser = async (socket, next) => {
       return next(new Error("INVALID_USER_ROLE"));
     }
 
-
+    
+    // VErify Active Session
     const activeSession = await UserSession.findOne({
       _id: decoded.sessionId,
       user_id: decoded.userId,
@@ -73,7 +71,7 @@ export const socketAuthenticateUser = async (socket, next) => {
       return next(new Error("USER_UNAVAILABLE"));
     }
 
-    // ====================================
+    // ==========================
     // 6. VERIFY ROLE CONSISTENCY
 
     if (user.user_type !== decoded.role) {
@@ -90,6 +88,7 @@ export const socketAuthenticateUser = async (socket, next) => {
       role: user.user_type,
       sessionId: activeSession._id.toString(),
       platform: activeSession.platform,
+      sessionExpiresAt : activeSession.expires_at,
     };
 
     // ====================================

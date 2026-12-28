@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-
 import mongoose from "mongoose";
 
 import Booking from "../../models/Booking.js";
@@ -29,6 +28,8 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const normalizeId = (value) => value?.toString();
 
+const isValidObjectId = (value) => mongoose.isObjectIdOrHexString(value);
+
 const getCustomerRoom = (customerId) => `customer_${customerId}`;
 
 const getProviderRoom = (providerId) => `provider:${providerId}`;
@@ -45,12 +46,6 @@ const emitToProvider = (io, providerId, event, payload) => {
    3. CHECK BOOKING MATCHING STATE
 ========================================= */
 
-/**
- * Always read the database before continuing a search.
- *
- * This prevents a stale background process from continuing
- * after booking cancellation or provider assignment.
- */
 const getCurrentBookingState = async (bookingId, searchId) => {
   return Booking.findOne({
     _id: bookingId,
@@ -74,11 +69,15 @@ const isMatchingActive = (booking) => {
 ========================================= */
 
 /**
- * Only one request can start matching for a booking.
+ * Allows a new search when:
+ * - matching status is IDLE
+ * - matching status is missing
+ * - previous matching status is FAILED
+ * - previous matching status is COMPLETED
  *
- * Also supports older Booking documents where matching
- * or matching.status does not physically exist.
+ * RUNNING and ASSIGNED are not retryable.
  */
+
 const acquireMatchingLock = async ({
   bookingId,
   customerId,
@@ -98,6 +97,8 @@ const acquireMatchingLock = async ({
       $or: [
         { "matching.status": "IDLE" },
         { "matching.status": { $exists: false } },
+        { "matching.status": "FAILED" },
+        { "matching.status": "COMPLETED" },
       ],
     },
     {
@@ -113,7 +114,7 @@ const acquireMatchingLock = async ({
       },
     },
     {
-      returnDocument : "after",
+      returnDocument: "after",
       runValidators: true,
     },
   ).lean();
@@ -122,7 +123,6 @@ const acquireMatchingLock = async ({
     return booking;
   }
 
-  // Determine why the lock could not be acquired.
   const existingBooking = await Booking.findOne({
     _id: bookingId,
     customer_id: customerId,
@@ -148,6 +148,10 @@ const acquireMatchingLock = async ({
 
   if (existingBooking.matching?.status === "RUNNING") {
     throw new Error("MATCHING_ALREADY_IN_PROGRESS");
+  }
+
+  if (existingBooking.matching?.status === "ASSIGNED") {
+    throw new Error("BOOKING_ALREADY_ASSIGNED");
   }
 
   throw new Error("MATCHING_LOCK_NOT_ACQUIRED");
@@ -183,12 +187,6 @@ const updateMatchingProgress = async ({
 /* =========================================
    6. CREATE PROVIDER OFFERS
 ========================================= */
-
-/**
- * Create one offer for every eligible provider in a round.
- *
- * All offers share the same expiry timestamp.
- */
 
 const createOffersForRound = async ({
   bookingId,
@@ -233,8 +231,6 @@ const createOffersForRound = async ({
       ordered: false,
     });
   } catch (error) {
-    // Duplicate booking/provider offers are protected
-    // by the unique compound index.
     const hasDuplicateKeyError =
       error.code === 11000 ||
       error.writeErrors?.some((item) => item.code === 11000);
@@ -243,14 +239,11 @@ const createOffersForRound = async ({
       throw error;
     }
 
-    // Continue by reading the offers that actually exist.
-    // Non-duplicate insertion errors must not be silently ignored.
     if (error.writeErrors?.some((item) => item.code !== 11000)) {
       throw error;
     }
   }
 
-  // Always use persisted offers and their actual timestamps.
   const offers = await BookingOffer.find({
     booking_id: bookingId,
     provider_id: {
@@ -266,7 +259,6 @@ const createOffersForRound = async ({
     };
   }
 
-  // All offers in a round should share the same expiry.
   const persistedExpiry = offers[0].expires_at;
 
   const sameExpiry = offers.every(
@@ -309,11 +301,10 @@ const notifyProviders = ({
       continue;
     }
 
-    // Do not send the customer's exact address or coordinates
-    // to providers at the offer stage.
     emitToProvider(io, provider.providerId, "booking_offer", {
       offerId: normalizeId(offer._id),
       bookingId: normalizeId(booking._id),
+
       searchId,
       currentH3K: h3K,
 
@@ -350,7 +341,6 @@ const notifyCustomerOfOffers = ({
       name: provider.name,
       providerType: provider.providerType,
       distanceKm: provider.distanceKm,
-      h3K,
       status: "OFFER_SENT",
       rating: provider.rating,
     })),
@@ -366,17 +356,29 @@ const notifyCustomerOfOffers = ({
 ========================================= */
 
 /**
- * Wait until the shared expiry time.
- *
- * Check the database periodically so an assigned or
- * cancelled booking stops this process early.
+ * Stops waiting when:
+ * - Booking is assigned or cancelled.
+ * - All offers are rejected/expired/cancelled.
+ * - The offer expiry time is reached.
  */
-const waitForOfferWindow = async ({ bookingId, searchId, expiresAt }) => {
+
+const waitForOfferWindow = async ({ bookingId, searchId, h3K, expiresAt }) => {
   while (new Date() < expiresAt) {
     const booking = await getCurrentBookingState(bookingId, searchId);
 
     if (!isMatchingActive(booking)) {
       return false;
+    }
+
+    const pendingOffers = await BookingOffer.countDocuments({
+      booking_id: bookingId,
+      search_round: h3K,
+      offer_status: "PENDING",
+      expires_at: { $gt: new Date() },
+    });
+
+    if (pendingOffers === 0) {
+      return true;
     }
 
     const remainingMs = expiresAt.getTime() - Date.now();
@@ -409,7 +411,6 @@ const expirePendingOffers = async ({ bookingId, h3K }) => {
 
   const offerIds = pendingOffers.map((offer) => offer._id);
 
-  // Only offers that are still PENDING can be expired.
   await BookingOffer.updateMany(
     {
       _id: { $in: offerIds },
@@ -419,27 +420,24 @@ const expirePendingOffers = async ({ bookingId, h3K }) => {
     {
       $set: {
         offer_status: "EXPIRED",
+        responded_at: now,
       },
     },
   );
 
-  // Read the final database state.
-  // Concurrently accepted offers will not be returned.
-  const expiredOffers = await BookingOffer.find({
+  return BookingOffer.find({
     _id: { $in: offerIds },
     offer_status: "EXPIRED",
   })
     .select("_id provider_id")
     .lean();
-
-  return expiredOffers;
 };
 
 /* =========================================
    11. CLOSE ROUND
 ========================================= */
 
-const closeSearchRound = async ({
+const closeSearchRound = ({
   io,
   customerId,
   bookingId,
@@ -457,10 +455,11 @@ const closeSearchRound = async ({
     });
   }
 
-  emitToCustomer(io, customerId, "provider_offer_window_expired", {
+  emitToCustomer(io, customerId, "provider_offer_window_closed", {
+    bookingId: normalizeId(bookingId),
     searchId,
     currentH3K: h3K,
-    message: "Offer window expired. Expanding the search.",
+    message: "This offer round has closed. Expanding the search.",
   });
 };
 
@@ -498,7 +497,7 @@ const completeMatching = async ({ io, bookingId, customerId, searchId }) => {
       },
     },
     {
-      returnDocument: 'after',
+      returnDocument: "after",
       runValidators: true,
     },
   ).lean();
@@ -522,12 +521,7 @@ const completeMatching = async ({ io, bookingId, customerId, searchId }) => {
    13. HANDLE ASSIGNED / CANCELLED BOOKING
 ========================================= */
 
-const stopMatchingIfBookingChanged = async ({
-  io,
-  bookingId,
-  customerId,
-  searchId,
-}) => {
+const stopMatchingIfBookingChanged = async ({ bookingId, searchId }) => {
   const booking = await getCurrentBookingState(bookingId, searchId);
 
   if (!booking) {
@@ -553,10 +547,7 @@ const stopMatchingIfBookingChanged = async ({
     return true;
   }
 
-  if (
-    booking.booking_status === "CANCELLED" ||
-    booking.booking_status !== "SEARCHING_PROVIDER"
-  ) {
+  if (booking.booking_status !== "SEARCHING_PROVIDER") {
     await Booking.updateOne(
       {
         _id: bookingId,
@@ -582,14 +573,6 @@ const stopMatchingIfBookingChanged = async ({
    14. MAIN MATCHING WORKER
 ========================================= */
 
-/**
- * Runs progressive H3 matching.
- *
- * NOTE:
- * This worker currently runs in the current Node.js process.
- * Persistent recovery after a server restart will be handled
- * by a separate worker using matching.next_round_at.
- */
 const runMatchingProcess = async ({
   bookingId,
   customerId,
@@ -607,11 +590,8 @@ const runMatchingProcess = async ({
     });
 
     for (let h3K = 1; h3K <= maxSearchK; h3K += 1) {
-      // Check booking before every round.
       const shouldStop = await stopMatchingIfBookingChanged({
-        io,
         bookingId,
-        customerId,
         searchId,
       });
 
@@ -619,30 +599,25 @@ const runMatchingProcess = async ({
         return;
       }
 
-      const nextRoundAt = new Date();
-
       const progressUpdate = await updateMatchingProgress({
         bookingId,
         searchId,
         h3K,
-        nextRoundAt,
+        nextRoundAt: new Date(),
       });
 
       if (!progressUpdate.modifiedCount) {
         return;
       }
 
-      const roundSearchId = `${searchId}:k${h3K}`;
-
       emitToCustomer(io, customerId, "provider_search_progress", {
         bookingId: normalizeId(bookingId),
-        searchId: roundSearchId,
+        searchId,
         currentH3K: h3K,
         maxSearchK,
         message: `Searching newly discovered providers in H3 ring K=${h3K}.`,
       });
 
-      // Discover providers using the existing H3 service.
       const result = await findProvidersForSearchRound({
         bookingId,
         customerId,
@@ -651,11 +626,10 @@ const runMatchingProcess = async ({
 
       const providers = result.providers || [];
 
-      // No eligible provider in this ring.
       if (!providers.length) {
         emitToCustomer(io, customerId, "provider_search_round_empty", {
           bookingId: normalizeId(bookingId),
-          searchId: roundSearchId,
+          searchId,
           currentH3K: h3K,
           message: `No eligible providers in H3 ring K=${h3K}. Expanding the search.`,
         });
@@ -663,7 +637,6 @@ const runMatchingProcess = async ({
         continue;
       }
 
-      // Create offers simultaneously for this round.
       const { offers, expiresAt } = await createOffersForRound({
         bookingId,
         customerId,
@@ -679,7 +652,6 @@ const runMatchingProcess = async ({
         continue;
       }
 
-      // Persist the next wake-up time before waiting.
       await updateMatchingProgress({
         bookingId,
         searchId,
@@ -693,11 +665,10 @@ const runMatchingProcess = async ({
         return;
       }
 
-      // Send offers to providers and update customer UI.
       notifyProviders({
         io,
         booking,
-        searchId: roundSearchId,
+        searchId,
         h3K,
         providers,
         offers: pendingOffers,
@@ -707,7 +678,7 @@ const runMatchingProcess = async ({
       notifyCustomerOfOffers({
         io,
         customerId,
-        searchId: roundSearchId,
+        searchId,
         h3K,
         providers: providers.filter((provider) =>
           pendingOffers.some(
@@ -719,35 +690,29 @@ const runMatchingProcess = async ({
         expiresAt,
       });
 
-      // Wait for the 60-second acceptance window.
       const windowCompleted = await waitForOfferWindow({
         bookingId,
         searchId,
+        h3K,
         expiresAt,
       });
 
       if (!windowCompleted) {
         await stopMatchingIfBookingChanged({
-          io,
           bookingId,
-          customerId,
           searchId,
         });
 
         return;
       }
 
-      // Expire offers that remain pending.
       const expiredOffers = await expirePendingOffers({
         bookingId,
         h3K,
       });
 
-      // A provider may have accepted just before expiry.
       const shouldStopAfterWindow = await stopMatchingIfBookingChanged({
-        io,
         bookingId,
-        customerId,
         searchId,
       });
 
@@ -755,18 +720,16 @@ const runMatchingProcess = async ({
         return;
       }
 
-      // Close this round and expand to the next ring.
-      await closeSearchRound({
+      closeSearchRound({
         io,
         customerId,
         bookingId,
-        searchId: roundSearchId,
+        searchId,
         h3K,
         expiredOffers,
       });
     }
 
-    // All configured H3 rings have been searched.
     await completeMatching({
       io,
       bookingId,
@@ -774,29 +737,42 @@ const runMatchingProcess = async ({
       searchId,
     });
   } catch (error) {
-    console.error("Provider matching process failed:", error.message);
+    console.error("Provider matching process failed:", error);
 
-    await Booking.updateOne(
-      {
-        _id: bookingId,
-        "matching.search_id": searchId,
-        "matching.status": "RUNNING",
-      },
-      {
-        $set: {
-          "matching.status": "FAILED",
-          "matching.next_round_at": null,
-          "matching.completed_at": new Date(),
-          "matching.failure_reason": error.message?.slice(0, 500),
+    try {
+      const failedBooking = await Booking.findOneAndUpdate(
+        {
+          _id: bookingId,
+          "matching.search_id": searchId,
+          "matching.status": "RUNNING",
         },
-      },
-    );
+        {
+          $set: {
+            "matching.status": "FAILED",
+            "matching.next_round_at": null,
+            "matching.completed_at": new Date(),
+            "matching.failure_reason":
+              error.message?.slice(0, 500) || "UNKNOWN_MATCHING_ERROR",
+          },
+        },
+        {
+          returnDocument: "after",
+        },
+      ).lean();
 
-    emitToCustomer(io, customerId, "provider_search_failed", {
-      bookingId: normalizeId(bookingId),
-      searchId,
-      message: "Provider matching failed. Please try again.",
-    });
+      if (failedBooking) {
+        emitToCustomer(io, customerId, "provider_search_failed", {
+          bookingId: normalizeId(bookingId),
+          searchId,
+          message: "Provider matching failed. Please try again.",
+        });
+      }
+    } catch (failureUpdateError) {
+      console.error(
+        "Could not update matching failure state:",
+        failureUpdateError,
+      );
+    }
   }
 };
 
@@ -804,18 +780,12 @@ const runMatchingProcess = async ({
    15. PUBLIC START FUNCTION
 ========================================= */
 
-/**
- * Called by providerMatching.controller.js.
- *
- * Acquires a persistent lock and starts the matching
- * worker without waiting for the complete search process.
- */
 export const startProviderMatching = async ({ bookingId, customerId, io }) => {
-  if (!mongoose.isValidObjectId(bookingId)) {
+  if (!isValidObjectId(bookingId)) {
     throw new Error("INVALID_BOOKING_ID");
   }
 
-  if (!mongoose.isValidObjectId(customerId)) {
+  if (!isValidObjectId(customerId)) {
     throw new Error("INVALID_CUSTOMER_ID");
   }
 
@@ -829,7 +799,6 @@ export const startProviderMatching = async ({ bookingId, customerId, io }) => {
     throw new Error("INVALID_MAX_SEARCH_K");
   }
 
-  // Validate ownership and booking details before acquiring lock.
   const booking = await Booking.findOne({
     _id: bookingId,
     customer_id: customerId,
@@ -851,13 +820,8 @@ export const startProviderMatching = async ({ bookingId, customerId, io }) => {
     throw new Error("BOOKING_ALREADY_ASSIGNED");
   }
 
-  // Reuse existing detailed validation.
-  // The first discovery call will perform this validation
-  // before any provider offers are created.
-
   const searchId = randomUUID();
 
-  // Atomic database lock.
   await acquireMatchingLock({
     bookingId,
     customerId,
@@ -865,7 +829,6 @@ export const startProviderMatching = async ({ bookingId, customerId, io }) => {
     maxSearchK,
   });
 
-  // Start the process without keeping the HTTP request open.
   setImmediate(() => {
     runMatchingProcess({
       bookingId,
@@ -874,7 +837,7 @@ export const startProviderMatching = async ({ bookingId, customerId, io }) => {
       io,
       maxSearchK,
     }).catch((error) => {
-      console.error("Unhandled matching worker error:", error.message);
+      console.error("Unhandled matching worker error:", error);
     });
   });
 

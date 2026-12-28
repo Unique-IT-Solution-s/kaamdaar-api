@@ -16,6 +16,9 @@ import {
 
 import {
   getMyProviderProfile,
+  getProviderBookingDetails,
+  getProviderBookings,
+  getProviderDashboard,
   logoutProvider,
 } from "../../controllers/Provider/provider.controller.js";
 
@@ -28,6 +31,12 @@ routes.use(authenticateUser);
 
 // Apply provider role authorization to all provider routes
 routes.use(authorizeRoles("PROVIDER"));
+
+
+// Provider Dashboard
+routes.get("/dashboard", getProviderDashboard)
+routes.get("/bookings", getProviderBookings)
+routes.get("/bookings/:bookingId", getProviderBookingDetails)
 
 // Provider profile
 routes.get("/my-profile", getMyProviderProfile);

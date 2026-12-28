@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+
 import Booking from "../../models/Booking.js";
 import BookingOffer from "../../models/BookingOffer.js";
 import ProviderProfile from "../../models/ProviderProfile.js";
@@ -8,22 +9,25 @@ import {
   validateH3Index,
   getNeighboringH3Cells,
   calculateMaxSearchK,
-  getH3Resolution,
 } from "../h3.service.js";
 
 import { calculateDistanceKm } from "../distance.service.js";
 
+/* =========================================
+   1. MATCHING CONFIGURATION
+========================================= */
+
+// Maximum actual provider-to-booking distance.
 export const MAX_SEARCH_RADIUS_KM = 5;
 
 export const MAX_SEARCH_RADIUS_METERS = MAX_SEARCH_RADIUS_KM * 1000;
 
-// Mobile app should send provider GPS updates every 30 seconds.
+// Expected provider GPS update interval.
 export const PROVIDER_LOCATION_UPDATE_INTERVAL_MS = 30 * 1000;
 
-// Backend allows a location to be at most 60 seconds old.
+// A provider location older than 60 seconds is not eligible.
 export const PROVIDER_LOCATION_FRESHNESS_MS = 60 * 1000;
 
-// Provider GPS should not be older than 60 sec.
 export const getProviderLocationCutoff = (now = new Date()) =>
   new Date(now.getTime() - PROVIDER_LOCATION_FRESHNESS_MS);
 
@@ -31,7 +35,7 @@ export const getProviderLocationCutoff = (now = new Date()) =>
    2. COMMON VALIDATION HELPERS
 ========================================= */
 
-const isValidObjectId = (value) => mongoose.isValidObjectId(value);
+const isValidObjectId = (value) => mongoose.isObjectIdOrHexString(value);
 
 const isValidCoordinate = (value, min, max) =>
   typeof value === "number" &&
@@ -41,19 +45,18 @@ const isValidCoordinate = (value, min, max) =>
 
 const normalizeObjectId = (value) => value?.toString();
 
+/* =========================================
+   3. PROGRESSIVE H3 SEARCH CELLS
+========================================= */
+
 /**
- * Returns the H3 cells for one progressive search step.
+ * Returns only the cells belonging to one H3 ring.
  *
- * H3 gridDisk returns the center cell AND all cells
- * within the requested K distance.
+ * K=1: center cell + first ring.
+ * K=2: second ring only.
+ * K=3: third ring only.
  *
- * Round 1:
- *   disk(1) = center + first ring
- *
- * Round 2:
- *   disk(2) - disk(1) = second ring only
- *
- * This prevents searching previously searched cells.
+ * This prevents searching the same H3 cells repeatedly.
  */
 export const getH3CellsForSearchRound = (bookingH3Index, h3K) => {
   if (!validateH3Index(bookingH3Index)) {
@@ -66,6 +69,10 @@ export const getH3CellsForSearchRound = (bookingH3Index, h3K) => {
 
   const currentDisk = getNeighboringH3Cells(bookingH3Index, h3K);
 
+  if (!Array.isArray(currentDisk) || !currentDisk.length) {
+    throw new Error("H3_SEARCH_CELLS_NOT_FOUND");
+  }
+
   if (h3K === 1) {
     return [...new Set(currentDisk)];
   }
@@ -76,16 +83,15 @@ export const getH3CellsForSearchRound = (bookingH3Index, h3K) => {
 };
 
 /* =========================================
-   3. VALIDATE BOOKING FOR MATCHING
+   4. VALIDATE BOOKING FOR MATCHING
 ========================================= */
 
 /**
- * Only an authenticated customer can start matching
- * for their own booking.
+ * Fetch and validate the customer's booking.
  *
- * This first implementation supports INSTANT bookings.
- * Scheduled matching will be connected to the scheduler
- * later, as already planned.
+ * Currently supports INSTANT bookings only.
+ * Scheduled matching will be handled separately
+ * through the scheduled-booking workflow.
  */
 export const getBookingForProviderMatching = async ({
   bookingId,
@@ -135,14 +141,6 @@ export const getBookingForProviderMatching = async ({
     throw new Error("INVALID_BOOKING_COORDINATES");
   }
 
-  console.log("\n========== H3 DEBUG ==========");
-  console.log("Configured H3 Resolution:", getH3Resolution());
-  console.log("Booking H3 Index:", h3_index);
-  console.log("Booking H3 Valid:", validateH3Index(h3_index));
-  console.log("Booking Latitude:", latitude);
-  console.log("Booking Longitude:", longitude);
-  console.log("================================\n");
-
   if (!validateH3Index(h3_index)) {
     throw new Error("INVALID_BOOKING_H3_INDEX");
   }
@@ -162,15 +160,14 @@ export const getBookingForProviderMatching = async ({
 };
 
 /* =========================================
-   4. FIND PROVIDERS ALREADY OFFERED
+   5. FIND PREVIOUSLY OFFERED PROVIDERS
 ========================================= */
 
 /**
- * A provider must not receive the same booking twice,
- * even if the search expands into another H3 round.
+ * A provider must not receive the same booking twice.
  *
- * This also protects us from violating the unique
- * booking_id + provider_id index in BookingOffer.
+ * This also prevents duplicate-key errors because
+ * BookingOffer has a unique booking_id + provider_id index.
  */
 const getPreviouslyOfferedProviderIds = async (bookingId) => {
   return BookingOffer.distinct("provider_id", {
@@ -178,8 +175,9 @@ const getPreviouslyOfferedProviderIds = async (bookingId) => {
   });
 };
 
-/* ===================================
-   5. FIND ELIGIBLE PROVIDER PROFILES */
+/* =========================================
+   6. FIND ELIGIBLE PROVIDER PROFILES
+========================================= */
 
 const findProviderProfilesInH3Cells = async ({
   booking,
@@ -187,21 +185,20 @@ const findProviderProfilesInH3Cells = async ({
   previouslyOfferedProviderIds,
   now,
 }) => {
-  if (!h3Cells.length) {
+  if (!Array.isArray(h3Cells) || !h3Cells.length) {
     return [];
   }
 
   const locationCutoff = getProviderLocationCutoff(now);
 
   const profiles = await ProviderProfile.find({
-    // Provider must offer the requested service.
+    // Requested service must be supported.
     service_ids: booking.service_id,
 
-    // Provider must offer the requested sub-service.
+    // Requested sub-service must be supported.
     sub_service_ids: booking.sub_service_id,
 
-    // Provider must cover the booking's city AND pincode
-    // within the same service-area entry.
+    // City and pincode must match within the same area.
     service_areas: {
       $elemMatch: {
         city_id: booking.address_snapshot.city_id,
@@ -218,17 +215,19 @@ const findProviderProfilesInH3Cells = async ({
     is_accepting_bookings: true,
     active_booking_id: null,
 
-    // Live GPS only.
+    // Valid live location and matching H3 ring.
     "current_location.type": "Point",
-    current_h3_index: { $in: h3Cells },
+    current_h3_index: {
+      $in: h3Cells,
+    },
 
-    // GPS must be recent and must not be future-dated.
+    // Location must be fresh and not future-dated.
     location_updated_at: {
       $gte: locationCutoff,
       $lte: now,
     },
 
-    // Prevent duplicate offers across search rounds.
+    // Exclude providers who already received an offer.
     userId: {
       $nin: previouslyOfferedProviderIds,
     },
@@ -237,13 +236,18 @@ const findProviderProfilesInH3Cells = async ({
       [
         "userId",
         "display_name",
-        "business_name",
         "provider_type",
         "service_ids",
         "sub_service_ids",
+        "service_areas",
         "current_location",
         "current_h3_index",
         "location_updated_at",
+        "is_online",
+        "is_accepting_bookings",
+        "active_booking_id",
+        "approval.status",
+        "kyc.status",
         "rating.average",
       ].join(" "),
     )
@@ -252,54 +256,116 @@ const findProviderProfilesInH3Cells = async ({
   return profiles;
 };
 
-/* ==================================
-   6. VALIDATE PROVIDER USER ACCOUNTS */
+/* =========================================
+   7. VALIDATE PROVIDER USER ACCOUNTS
+========================================= */
 
 /**
- * ProviderProfile alone does not confirm that the
- * associated User account is active.
+ * ProviderProfile verification alone is insufficient.
  *
- * We also verify:
- *   user_type = PROVIDER
- *   account_status = ACTIVE
+ * The associated User account must also be:
+ * - user_type = PROVIDER
+ * - account_status = ACTIVE
  */
 const getActiveProviderUsers = async (providerIds) => {
-  if (!providerIds.length) {
+  if (!Array.isArray(providerIds) || !providerIds.length) {
     return [];
   }
 
   return User.find({
-    _id: { $in: providerIds },
+    _id: {
+      $in: providerIds,
+    },
     user_type: "PROVIDER",
     account_status: "ACTIVE",
   })
-    .select("_id name mobile")
+    .select("_id name")
     .lean();
 };
 
 /* =========================================
-   7. EXACT DISTANCE FILTERING
+   8. VALIDATE PROVIDER LOCATION
+========================================= */
+
+const isValidProviderLocation = (profile, now) => {
+  const location = profile.current_location;
+
+  if (!location || location.type !== "Point") {
+    return false;
+  }
+
+  const coordinates = location.coordinates;
+
+  if (!Array.isArray(coordinates) || coordinates.length !== 2) {
+    return false;
+  }
+
+  // GeoJSON order: [longitude, latitude].
+  const [longitude, latitude] = coordinates;
+
+  if (
+    !isValidCoordinate(latitude, -90, 90) ||
+    !isValidCoordinate(longitude, -180, 180)
+  ) {
+    return false;
+  }
+
+  if (!validateH3Index(profile.current_h3_index)) {
+    return false;
+  }
+
+  const locationUpdatedAt = profile.location_updated_at;
+
+  if (
+    !(locationUpdatedAt instanceof Date) ||
+    Number.isNaN(locationUpdatedAt.getTime())
+  ) {
+    return false;
+  }
+
+  const ageMs = now.getTime() - locationUpdatedAt.getTime();
+
+  if (ageMs < 0 || ageMs > PROVIDER_LOCATION_FRESHNESS_MS) {
+    return false;
+  }
+
+  return true;
+};
+
+/* =========================================
+   9. EXACT DISTANCE FILTERING
 ========================================= */
 
 /**
- * H3 identifies nearby candidates.
+ * H3 identifies nearby candidate providers.
  *
  * Haversine calculates their actual straight-line
  * distance from the booking.
  *
- * Only providers within 5 km are eligible.
+ * Only providers within MAX_SEARCH_RADIUS_KM
+ * are eligible.
  */
-const filterProvidersByExactDistance = ({ profiles, activeUsers, booking }) => {
+const filterProvidersByExactDistance = ({
+  profiles,
+  activeUsers,
+  booking,
+  now,
+}) => {
   const userMap = new Map(
     activeUsers.map((user) => [normalizeObjectId(user._id), user]),
   );
 
   const bookingLatitude = booking.address_snapshot.latitude;
+
   const bookingLongitude = booking.address_snapshot.longitude;
 
   const eligibleProviders = [];
 
   for (const profile of profiles) {
+    if (!isValidProviderLocation(profile, now)) {
+      continue;
+    }
+
     const providerId = normalizeObjectId(profile.userId);
 
     const user = userMap.get(providerId);
@@ -308,21 +374,8 @@ const filterProvidersByExactDistance = ({ profiles, activeUsers, booking }) => {
       continue;
     }
 
-    const coordinates = profile.current_location?.coordinates;
-
-    if (!Array.isArray(coordinates) || coordinates.length !== 2) {
-      continue;
-    }
-
-    // GeoJSON order: [longitude, latitude].
-    const [providerLongitude, providerLatitude] = coordinates;
-
-    if (
-      !isValidCoordinate(providerLatitude, -90, 90) ||
-      !isValidCoordinate(providerLongitude, -180, 180)
-    ) {
-      continue;
-    }
+    const [providerLongitude, providerLatitude] =
+      profile.current_location.coordinates;
 
     const distanceKm = calculateDistanceKm(
       bookingLatitude,
@@ -344,7 +397,6 @@ const filterProvidersByExactDistance = ({ profiles, activeUsers, booking }) => {
     eligibleProviders.push({
       providerId: profile.userId,
 
-      // Prefer the provider's configured display name.
       name: profile.display_name || user.name || "Service Provider",
 
       providerType: profile.provider_type,
@@ -367,21 +419,19 @@ const filterProvidersByExactDistance = ({ profiles, activeUsers, booking }) => {
 };
 
 /* =========================================
-   8. MAIN PROVIDER DISCOVERY FUNCTION
+   10. MAIN PROVIDER DISCOVERY FUNCTION
 ========================================= */
 
 /**
  * Find eligible providers for one progressive H3 round.
  *
  * This function DOES NOT:
- *   - Create BookingOffer documents.
- *   - Send Socket.IO events.
- *   - Assign a provider.
- *   - Change booking status.
+ * - Create BookingOffer documents.
+ * - Send Socket.IO events.
+ * - Assign a provider.
+ * - Change booking status.
  *
  * It only discovers and returns eligible providers.
- *
- * Those responsibilities will be implemented separately.
  */
 export const findProvidersForSearchRound = async ({
   bookingId,
@@ -399,25 +449,28 @@ export const findProvidersForSearchRound = async ({
     customerId,
   });
 
-  // Calculate the maximum H3 K needed to cover 5 km.
   const maxSearchK = calculateMaxSearchK(MAX_SEARCH_RADIUS_KM);
+
+  if (!Number.isSafeInteger(maxSearchK) || maxSearchK < 1) {
+    throw new Error("INVALID_MAX_SEARCH_K");
+  }
 
   if (h3K > maxSearchK) {
     throw new Error("MAXIMUM_SEARCH_RADIUS_REACHED");
   }
 
-  // Get only the cells belonging to this search round.
+  // Get cells belonging only to the current H3 ring.
   const h3Cells = getH3CellsForSearchRound(
     booking.address_snapshot.h3_index,
     h3K,
   );
 
-  // Get providers who already received an offer.
+  // Exclude providers who received an earlier offer.
   const previouslyOfferedProviderIds = await getPreviouslyOfferedProviderIds(
     booking._id,
   );
 
-  // Find providers whose H3 indexes match this round.
+  // Find matching provider profiles.
   const profiles = await findProviderProfilesInH3Cells({
     booking,
     h3Cells,
@@ -431,27 +484,32 @@ export const findProvidersForSearchRound = async ({
       searchRound: h3K,
       h3K,
       maxSearchK,
+
       searchedCellsCount: h3Cells.length,
+
       candidateProvidersCount: 0,
       eligibleProvidersCount: 0,
+
       providers: [],
     };
   }
 
-  // Verify the associated User accounts.
+  // Verify associated User accounts are active.
   const providerIds = profiles.map((profile) => profile.userId);
 
   const activeUsers = await getActiveProviderUsers(providerIds);
 
-  // Apply exact Haversine distance filtering.
+  // Validate provider locations and actual distances.
   const providers = filterProvidersByExactDistance({
     profiles,
     activeUsers,
     booking,
+    now,
   });
 
   return {
     bookingId: booking._id,
+
     searchRound: h3K,
     h3K,
     maxSearchK,

@@ -7,9 +7,8 @@ import {
   getHexagonEdgeLengthAvg,
 } from "h3-js";
 
-// -----------------
-// H3 CONFIGURATION
-
+// =========================================
+// 1. H3 CONFIGURATION
 
 const H3_RESOLUTION = Number(process.env.H3_RESOLUTION ?? 8);
 
@@ -19,13 +18,12 @@ if (
   H3_RESOLUTION > 15
 ) {
   throw new Error(
-    "Invalid H3_RESOLUTION. It must be an integer between 0 and 15.",
+    "INVALID_H3_RESOLUTION: It must be an integer between 0 and 15.",
   );
 }
 
-// ---------------------
-// COORDINATE VALIDATION
-
+// =========================================
+// 2. COORDINATE VALIDATION
 
 const validateCoordinates = (latitude, longitude) => {
   if (
@@ -34,21 +32,24 @@ const validateCoordinates = (latitude, longitude) => {
     !Number.isFinite(latitude) ||
     !Number.isFinite(longitude)
   ) {
-    throw new Error("Latitude and longitude must be valid numbers.");
+    throw new Error(
+      "INVALID_COORDINATES: Latitude and longitude must be valid numbers.",
+    );
   }
 
   if (latitude < -90 || latitude > 90) {
-    throw new Error("Latitude must be between -90 and 90.");
+    throw new Error("INVALID_LATITUDE: Latitude must be between -90 and 90.");
   }
 
   if (longitude < -180 || longitude > 180) {
-    throw new Error("Longitude must be between -180 and 180.");
+    throw new Error(
+      "INVALID_LONGITUDE: Longitude must be between -180 and 180.",
+    );
   }
 };
 
-// ------------------
-// GENERATE H3 INDEX
-
+// =========================================
+// 3. GENERATE H3 INDEX
 
 export const generateH3Index = (latitude, longitude) => {
   validateCoordinates(latitude, longitude);
@@ -56,9 +57,8 @@ export const generateH3Index = (latitude, longitude) => {
   return latLngToCell(latitude, longitude, H3_RESOLUTION);
 };
 
-
-// --------------------
-// VALIDATE H3 INDEX
+// =========================================
+// 4. VALIDATE H3 INDEX
 
 export const validateH3Index = (h3Index) => {
   if (typeof h3Index !== "string" || !isValidCell(h3Index)) {
@@ -68,29 +68,31 @@ export const validateH3Index = (h3Index) => {
   return getResolution(h3Index) === H3_RESOLUTION;
 };
 
-// --------------------------
-// GET NEIGHBORING H3 CELLS
-
+// =========================================
+// 5. GET NEIGHBORING H3 CELL
 
 export const getNeighboringH3Cells = (h3Index, k = 1) => {
   if (!validateH3Index(h3Index)) {
-    throw new Error("Invalid H3 index or H3 resolution mismatch.");
+    throw new Error(
+      "INVALID_H3_INDEX: H3 index is invalid or resolution does not match.",
+    );
   }
 
-  if (!Number.isInteger(k) || k < 0) {
-    throw new Error("K must be a non-negative integer.");
+  if (!Number.isSafeInteger(k) || k < 0) {
+    throw new Error("INVALID_H3_K: K must be a non-negative safe integer.");
   }
 
   return gridDisk(h3Index, k);
 };
 
-// -------------------
-// GET H3 CELL CENTER
-
+// =========================================
+// 6. GET H3 CELL CENTER
 
 export const getH3CellCenter = (h3Index) => {
   if (!validateH3Index(h3Index)) {
-    throw new Error("Invalid H3 index or H3 resolution mismatch.");
+    throw new Error(
+      "INVALID_H3_INDEX: H3 index is invalid or resolution does not match.",
+    );
   }
 
   const [latitude, longitude] = cellToLatLng(h3Index);
@@ -101,15 +103,13 @@ export const getH3CellCenter = (h3Index) => {
   };
 };
 
-// -----------------------------
-// GET CONFIGURED H3 RESOLUTION
-
+// =========================================
+// 7. GET CONFIGURED H3 RESOLUTION
 
 export const getH3Resolution = () => H3_RESOLUTION;
 
-// -----------------------------
-// CALCULATE MAXIMUM SEARCH K
-
+// =========================================
+// 8. CALCULATE MAXIMUM SEARCH K
 
 export const calculateMaxSearchK = (radiusKm) => {
   if (
@@ -117,14 +117,32 @@ export const calculateMaxSearchK = (radiusKm) => {
     !Number.isFinite(radiusKm) ||
     radiusKm <= 0
   ) {
-    throw new Error("Search radius must be a positive number.");
+    throw new Error(
+      "INVALID_SEARCH_RADIUS: Search radius must be a positive number.",
+    );
   }
 
   const averageEdgeLengthKm = getHexagonEdgeLengthAvg(H3_RESOLUTION, "km");
 
-  // Approximate center-to-center spacing between neighboring cells.
+  if (!Number.isFinite(averageEdgeLengthKm) || averageEdgeLengthKm <= 0) {
+    throw new Error(
+      "INVALID_H3_EDGE_LENGTH: Unable to calculate H3 cell spacing.",
+    );
+  }
+
+  // Approximate center-to-center spacing between neighbouring cells.
   const approximateCellSpacingKm = Math.sqrt(3) * averageEdgeLengthKm;
 
-  // Add a conservative buffer to the estimated K value.
-  return Math.ceil(radiusKm / approximateCellSpacingKm) + 2;
+  // Conservative buffer to reduce the risk of missing nearby cells.
+  // This is an approximate candidate-search boundary, not an
+  // exact geographic distance calculation.
+  const maxSearchK = Math.ceil(radiusKm / approximateCellSpacingKm) + 2;
+
+  if (!Number.isSafeInteger(maxSearchK) || maxSearchK < 1) {
+    throw new Error(
+      "INVALID_MAX_SEARCH_K: Unable to calculate maximum search K.",
+    );
+  }
+
+  return maxSearchK;
 };
