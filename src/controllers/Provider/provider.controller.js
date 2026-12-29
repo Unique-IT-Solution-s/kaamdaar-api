@@ -9,7 +9,7 @@ import { ErrorResponse, SuccessResponse } from "../../utils/apiResponse.js";
 export const getMyProviderProfile = async (req, res) => {
   try {
     const userId = req.user?.id;
-    if (!userId || !mongoose.isValidObjectId(userId)) {
+    if (!userId || !mongoose.isObjectIdOrHexString(userId)) {
       return res.status(401).json({
         success: false,
         code: "AUTHENTICATION_REQUIRED",
@@ -35,26 +35,56 @@ export const getMyProviderProfile = async (req, res) => {
     }
 
     // ----------------------------------------------
-    // STEP 3: Remove private KYC information
-    // ----------------------------------------------
+    // STEP 3: Sanitize KYC documents
 
-    if (Array.isArray(provider.kyc?.documents)) {
-      provider.kyc.documents = provider.kyc.documents.map((document) => {
-        const { storage_key, reviewed_by, ...safeDocument } = document;
-
-        return safeDocument;
-      });
-    }
+    const safeKycDocuments = Array.isArray(provider.kyc?.documents)
+      ? provider.kyc.documents.map((document) => ({
+          _id: document._id,
+          document_type: document.document_type,
+          original_filename: document.original_filename,
+          document_url: document.document_url,
+          mime_type: document.mime_type,
+          size_bytes: document.size_bytes,
+          status: document.status,
+          submitted_at: document.submitted_at,
+          reviewed_at: document.reviewed_at,
+          rejection_reason: document.rejection_reason,
+        }))
+      : [];
 
     // ----------------------------------------------
-    // STEP 4: Return provider profile
-    // ----------------------------------------------
+    // STEP 4: Remove private provider information
+
+    const {
+      current_location,
+      location_updated_at,
+      current_h3_index,
+      active_booking_id,
+      ...safeProvider
+    } = provider;
+
+    // ---------------------------------
+    // STEP 5: Prepare safe KYC response
+
+    const safeProviderProfile = {
+      ...safeProvider,
+
+      kyc: provider.kyc
+        ? {
+            status: provider.kyc.status,
+            documents: safeKycDocuments,
+          }
+        : {
+            status: "NOT_SUBMITTED",
+            documents: [],
+          },
+    };
 
     return res.status(200).json({
       success: true,
       code: "PROVIDER_PROFILE_FETCHED",
       message: "Provider profile fetched successfully.",
-      data: provider,
+      data: safeProviderProfile,
     });
   } catch (error) {
     console.error("Get My Provider Profile Error:", error);
@@ -75,9 +105,9 @@ export const logoutProvider = async (req, res) => {
     const sessionId = req.user?.sessionId;
     if (
       !userId ||
-      !mongoose.isValidObjectId(userId) ||
+      !mongoose.isObjectIdOrHexString(userId) ||
       !sessionId ||
-      !mongoose.isValidObjectId(sessionId)
+      !mongoose.isObjectIdOrHexString(sessionId)
     ) {
       return res.status(401).json({
         success: false,
@@ -999,7 +1029,7 @@ export const getProviderBookingDetails = async (req, res) => {
       data: bookingDetails,
     });
   } catch (error) {
-    console.error("Get Provider Booking Details Error:", error.message);
+    console.error("Get Provider Booking Details Error :", error.message);
 
     return res.status(500).json({
       success: false,

@@ -5,6 +5,7 @@ import "dotenv/config";
 import User from "../models/User.js";
 import Role from "../models/Role.js";
 import CustomerProfile from "../models/CustomerProfile.js";
+import ProviderProfile from "../models/ProviderProfile.js";
 import UserSession from "../models/UserSession.js";
 import CustomerAddress from "../models/CustomerAddress.js";
 
@@ -26,6 +27,8 @@ const ALLOWED_PLATFORMS = ["WEB", "ANDROID", "IOS"];
 
 const REFRESH_COOKIE_NAME = "kaamdaar_refresh_token";
 
+const REFRESH_TOKEN_DAYS = 30;
+
 const REFRESH_COOKIE_OPTIONS = {
   httpOnly: true,
   secure: process.env.NODE_ENV === "production",
@@ -36,6 +39,94 @@ const REFRESH_COOKIE_OPTIONS = {
 // ==================================================
 // HELPER FUNCTIONS
 // ==================================================
+
+const normalizeIndianPhone = (value) => {
+  let phone = String(value || "")
+    .trim()
+    .replace(/\D/g, "");
+
+  if (phone.length === 12 && phone.startsWith("91")) {
+    phone = phone.slice(2);
+  }
+
+  if (phone.length === 11 && phone.startsWith("0")) {
+    phone = phone.slice(1);
+  }
+
+  return phone;
+};
+
+const serializeCustomerProfile = (profile) => {
+  if (!profile) return null;
+
+  return {
+    totalBookings: profile.totalBookings,
+    totalSpent: profile.totalSpent,
+    loyaltyPoints: profile.loyaltyPoints,
+    dateOfBirth: profile.dateOfBirth,
+    gender: profile.gender,
+    preferences: profile.preferences,
+    isBlocked: profile.isBlocked,
+    address_count: profile.address_count,
+  };
+};
+
+// Only return information safe for the provider login response.
+const serializeProviderProfile = (profile) => {
+  if (!profile) return null;
+
+  return {
+    id: profile._id,
+
+    provider_type: profile.provider_type,
+    display_name: profile.display_name,
+    business_name: profile.business_name,
+    description: profile.description,
+    experience_years: profile.experience_years,
+
+    approval: {
+      status: profile.approval?.status,
+      rejection_reason: profile.approval?.rejection_reason || null,
+    },
+
+    kyc: {
+      status: profile.kyc?.status,
+    },
+
+    service_ids: (profile.service_ids || []).map((id) => id.toString()),
+
+    sub_service_ids: (profile.sub_service_ids || []).map((id) => id.toString()),
+
+    service_areas: (profile.service_areas || []).map((area) => ({
+      city_id: area.city_id?.toString(),
+
+      pincode_ids: (area.pincode_ids || []).map((id) => id.toString()),
+    })),
+
+    rating: profile.rating
+      ? {
+          average: profile.rating.average,
+          total_reviews: profile.rating.total_reviews,
+          distribution: profile.rating.distribution,
+        }
+      : null,
+
+    performance: profile.performance
+      ? {
+          total_bookings: profile.performance.total_bookings,
+          completed_bookings: profile.performance.completed_bookings,
+          cancelled_bookings: profile.performance.cancelled_bookings,
+          active_bookings: profile.performance.active_bookings,
+        }
+      : null,
+
+    is_accepting_bookings: profile.is_accepting_bookings,
+    is_online: profile.is_online,
+
+    createdAt: profile.createdAt,
+    updatedAt: profile.updatedAt,
+  };
+};
 
 const getUserId = (req) =>
   req.user?.userId ||
@@ -251,216 +342,263 @@ export const requestOtpController = async (req, res) => {
 // ==================================================
 
 // export const verifyOtpController = async (req, res) => {
-//   let challengeId;
-
 //   try {
-//     const {
-//       challengeId: requestedChallengeId,
-//       otp,
-//       deviceId,
-//       deviceName,
-//     } = req.body;
+//     let phone = String(req.body.phone || "")
+//       .trim()
+//       .replace(/\D/g, "");
 
-//     challengeId = requestedChallengeId;
+//     console.log("phone", phone);
 
-//     if (
-//       typeof challengeId !== "string" ||
-//       !challengeId.trim() ||
-//       typeof otp !== "string" ||
-//       !/^\d{6}$/.test(otp.trim())
-//     ) {
-//       return sendErrorResponse(
-//         res,
-//         400,
-//         "Valid challenge ID and six-digit OTP are required.",
-//         "INVALID_OTP_REQUEST"
-//       );
+//     // Normalize Indian country code.
+//     if (phone.length === 12 && phone.startsWith("91")) {
+//       phone = phone.slice(2);
+//     }
+//     if (phone.length === 11 && phone.startsWith("0")) {
+//       phone = phone.slice(1);
 //     }
 
-//     // Atomically reserve the challenge for one verification request.
-//     // This prevents two simultaneous requests from using the same OTP.
-//     const challenge = await OtpChallenge.findOneAndUpdate(
-//       {
-//         challenge_id: challengeId.trim(),
-//         expires_at: { $gt: new Date() },
-//         attempts: { $lt: MAX_OTP_ATTEMPTS },
-//       },
-//       {
-//         $inc: { attempts: 1 },
-//       },
-//       {
-//         new: true,
-//       }
-//     ).select("+session_info");
+//     const { sessionInfo, code } = req.body;
 
-//     if (!challenge) {
-//       return sendErrorResponse(
-//         res,
-//         400,
-//         "OTP session expired, not found, or attempts exceeded.",
-//         "OTP_SESSION_INVALID"
-//       );
+//     const errors = {};
+
+//     if (!phone) {
+//       errors.phone = "Mobile number is required.";
+//     } else if (!/^[6-9]\d{9}$/.test(phone)) {
+//       errors.phone = "Please provide a valid 10-digit Indian mobile number.";
 //     }
 
-//     // Verify OTP through Firebase.
+//     if (typeof sessionInfo !== "string" || !sessionInfo.trim()) {
+//       errors.sessionInfo = "Session information is required.";
+//     }
+
+//     if (!/^\d{6}$/.test(String(code ?? ""))) {
+//       errors.code = "OTP code must be 6 digits.";
+//     }
+
+//     if (Object.keys(errors).length > 0) {
+//       return res.status(422).json({
+//         status: false,
+//         message: Object.values(errors)[0],
+//         errors,
+//       });
+//     }
+
+//     // ------------------------------------------------
+//     // 2. FIREBASE API KEY
+//     // ------------------------------------------------
+
+//     const apiKey = process.env.FIREBASE_API_KEY;
+
+//     if (!apiKey) {
+//       return res.status(500).json({
+//         status: false,
+//         message: "Firebase API key configuration is missing.",
+//       });
+//     }
+
+//     // ------------------------------------------------
+//     // 3. VERIFY OTP THROUGH FIREBASE REST API
+//     // ------------------------------------------------
+
 //     let firebaseResult;
 
 //     try {
-//       firebaseResult = await verifyFirebaseOtp({
-//         sessionInfo: challenge.session_info,
-//         code: otp.trim(),
-//       });
+//       const response = await axios.post(
+//         `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPhoneNumber?key=${apiKey}`,
+//         {
+//           sessionInfo: sessionInfo.trim(),
+//           code: String(code),
+//         },
+//         {
+//           timeout: 15000,
+//         },
+//       );
+
+//       firebaseResult = response.data;
+//       // console.log("firebaseResult", firebaseResult);
 //     } catch (firebaseError) {
+//       const firebaseErrorMessage = firebaseError.response?.data?.error?.message;
+
 //       console.error(
-//         "Firebase OTP verification error:",
-//         firebaseError.message
+//         "Firebase OTP Verification Error:",
+//         firebaseErrorMessage || firebaseError.message,
 //       );
 
-//       // Keep the challenge for remaining attempts.
-//       if (challenge.attempts >= MAX_OTP_ATTEMPTS) {
-//         await OtpChallenge.deleteOne({
-//           _id: challenge._id,
-//         });
-//       }
-
-//       return sendErrorResponse(
-//         res,
-//         401,
-//         "Invalid or expired OTP.",
-//         "INVALID_OR_EXPIRED_OTP"
-//       );
-//     }
-
-//     if (!firebaseResult?.idToken) {
-//       await OtpChallenge.deleteOne({
-//         _id: challenge._id,
+//       return res.status(400).json({
+//         status: false,
+//         message: "OTP Verification Failed",
+//         error: firebaseErrorMessage || "Invalid or expired OTP.",
 //       });
-
-//       return sendErrorResponse(
-//         res,
-//         401,
-//         "Firebase identity token is missing.",
-//         "FIREBASE_TOKEN_MISSING"
-//       );
 //     }
 
-//     // Verify Firebase ID token.
-//     const decodedToken = await adminAuth.verifyIdToken(
-//       firebaseResult.idToken
-//     );
+//     // ------------------------------------------------
+//     // 4. VERIFY FIREBASE PHONE NUMBER
+//     // ------------------------------------------------
+
+//     const firebasePhone = firebaseResult.phoneNumber;
+//     const formattedPhone = `+91${phone}`;
+//     // console.log("formatted phone", formattedPhone);
+
+//     if (firebasePhone !== formattedPhone) {
+//       return res.status(400).json({
+//         status: false,
+//         message: "Phone number mismatch with Firebase verification.",
+//       });
+//     }
+
+//     if (
+//       !firebaseResult?.idToken ||
+//       !firebaseResult?.localId ||
+//       !firebaseResult?.phoneNumber
+//     ) {
+//       return res.status(401).json({
+//         status: false,
+//         message: "Firebase authentication failed.",
+//       });
+//     }
+
+//     // Verify Firebase identity token.
+//     const decodedToken = await adminAuth.verifyIdToken(firebaseResult.idToken);
+
+//     // console.log("decoded token", decodedToken);
+
+//     if (
+//       !decodedToken.uid ||
+//       decodedToken.uid !== firebaseResult.localId ||
+//       decodedToken.phone_number !== formattedPhone
+//     ) {
+//       return res.status(401).json({
+//         status: false,
+//         message: "Firebase identity verification failed.",
+//       });
+//     }
+
+//     // 5. FIND OR CREATE USER
+//     // ------------------------------------------------
 
 //     const firebaseUid = decodedToken.uid;
-//     const verifiedMobile = decodedToken.phone_number;
 
-//     if (
-//       !firebaseUid ||
-//       !verifiedMobile ||
-//       verifiedMobile !== challenge.mobile ||
-//       firebaseResult.localId !== firebaseUid
-//     ) {
-//       await OtpChallenge.deleteOne({
-//         _id: challenge._id,
-//       });
-
-//       return sendErrorResponse(
-//         res,
-//         401,
-//         "Firebase identity verification failed.",
-//         "FIREBASE_IDENTITY_MISMATCH"
-//       );
-//     }
-
-//     // Successfully verified: challenge cannot be reused.
-//     await OtpChallenge.deleteOne({
-//       _id: challenge._id,
+//     let user = await User.findOne({
+//       mobile: formattedPhone,
 //     });
 
-//     // Get CUSTOMER role.
-//     const customerRole = await getRoleByName("CUSTOMER");
-
-//     // Find user by mobile and Firebase UID separately.
-//     const [userByMobile, userByFirebaseUid] =
-//       await Promise.all([
-//         User.findOne({ mobile: verifiedMobile }),
-//         User.findOne({ firebase_uid: firebaseUid }),
-//       ]);
-
-//     // Detect identity collision.
-//     if (
-//       userByMobile &&
-//       userByFirebaseUid &&
-//       !userByMobile._id.equals(userByFirebaseUid._id)
-//     ) {
-//       return sendErrorResponse(
-//         res,
-//         409,
-//         "Mobile number and Firebase account belong to different users.",
-//         "ACCOUNT_IDENTITY_CONFLICT"
-//       );
-//     }
-
-//     let user = userByMobile || userByFirebaseUid;
+//     let customerProfile = null;
 //     let isNewUser = false;
 
 //     // ------------------------------------------------
-//     // EXISTING CUSTOMER
+//     // 6. CHECK FIREBASE UID ALREADY LINKED
+//     // ------------------------------------------------
+
+//     const firebaseUidUser = await User.findOne({
+//       firebase_uid: firebaseUid,
+//     });
+
+//     if (firebaseUidUser && firebaseUidUser.mobile !== formattedPhone) {
+//       return res.status(409).json({
+//         status: false,
+//         message: "Firebase account is already linked to another user.",
+//       });
+//     }
+
+//     // ------------------------------------------------
+//     // 7. EXISTING USER LOGIN
 //     // ------------------------------------------------
 
 //     if (user) {
-//       if (
-//         user.mobile !== verifiedMobile ||
-//         (user.firebase_uid &&
-//           user.firebase_uid !== firebaseUid)
-//       ) {
-//         return sendErrorResponse(
-//           res,
-//           409,
-//           "Account identity mismatch.",
-//           "ACCOUNT_IDENTITY_MISMATCH"
-//         );
+//       // Allow only these user types through this web login API.
+//       const allowedUserTypes = ["CUSTOMER", "ADMIN", "PROVIDER", "SUPER_ADMIN"];
+
+//       if (!allowedUserTypes.includes(user.user_type)) {
+//         return res.status(403).json({
+//           status: false,
+//           message: "This account cannot log in through this application.",
+//         });
 //       }
 
-//       if (!user.is_active) {
-//         return sendErrorResponse(
-//           res,
-//           403,
-//           "Your account is inactive.",
-//           "ACCOUNT_INACTIVE"
-//         );
+//       // Check user account status.
+//       if (user.account_status !== "ACTIVE") {
+//         return res.status(403).json({
+//           status: false,
+//           message: "Your account is unavailable. Please contact support.",
+//         });
 //       }
 
-//       if (
-//         user.user_type !== "CUSTOMER" ||
-//         !user.role_id.equals(customerRole._id)
-//       ) {
-//         return sendErrorResponse(
-//           res,
-//           403,
-//           "This account is not a customer account.",
-//           "NOT_CUSTOMER_ACCOUNT"
-//         );
+//       // Check existing Firebase UID.
+//       if (user.firebase_uid && user.firebase_uid !== firebaseUid) {
+//         return res.status(409).json({
+//           status: false,
+//           message: "This mobile number is linked to another Firebase account.",
+//         });
 //       }
 
-//       user.firebase_uid = firebaseUid;
+//       // Customer-specific profile handling.
+//       if (user.user_type === "CUSTOMER") {
+//         customerProfile = await CustomerProfile.findOne({
+//           userId: user._id,
+//         });
+
+//         // Create missing customer profile if necessary.
+//         if (!customerProfile) {
+//           customerProfile = await CustomerProfile.findOneAndUpdate(
+//             { userId: user._id },
+//             {
+//               $setOnInsert: {
+//                 userId: user._id,
+//               },
+//             },
+//             {
+//               returnDocument: "after",
+//               upsert: true,
+//               setDefaultsOnInsert: true,
+//             },
+//           );
+//         }
+
+//         // Check customer-specific blocking.
+//         if (customerProfile.isBlocked) {
+//           return res.status(403).json({
+//             status: false,
+//             message: "Your customer account is blocked.",
+//           });
+//         }
+//       }
+
+//       // Link Firebase UID if not already linked.
+//       if (!user.firebase_uid) {
+//         user.firebase_uid = firebaseUid;
+//       }
+
 //       user.mobile_verified = true;
+//       user.last_login_at = new Date();
 
 //       await user.save();
+//     }
 
-//       // Ensure profile exists.
-//       await CustomerProfile.updateOne(
-//         { userId: user._id },
-//         {
-//           $setOnInsert: {
-//             userId: user._id,
-//           },
-//         },
-//         { upsert: true }
-//       );
-//     } else {
-//       // ------------------------------------------------
-//       // NEW CUSTOMER: CREATE USER + PROFILE
-//       // ------------------------------------------------
+//     // ------------------------------------------------
+//     // 8. NEW CUSTOMER REGISTRATION
+//     // ------------------------------------------------
+//     else {
+//       // Firebase UID should not already belong to another user.
+//       if (firebaseUidUser) {
+//         return res.status(409).json({
+//           status: false,
+//           message: "Firebase account is already registered.",
+//         });
+//       }
 
+//       // Find CUSTOMER role.
+//       const customerRole = await Role.findOne({
+//         role_name: "CUSTOMER",
+//       });
+
+//       if (!customerRole) {
+//         return res.status(500).json({
+//           status: false,
+//           message: "Customer role is not configured.",
+//         });
+//       }
+
+//       // User and CustomerProfile must be created together.
 //       const mongoSession = await mongoose.startSession();
 
 //       try {
@@ -468,171 +606,191 @@ export const requestOtpController = async (req, res) => {
 //           const createdUsers = await User.create(
 //             [
 //               {
-//                 name: null,
-//                 mobile: verifiedMobile,
+//                 mobile: formattedPhone,
 //                 firebase_uid: firebaseUid,
 //                 role_id: customerRole._id,
 //                 user_type: "CUSTOMER",
 //                 mobile_verified: true,
-//                 email_verified: false,
-//                 is_active: true,
+//                 account_status: "ACTIVE",
 //                 profile_completed: false,
+//                 last_login_at: new Date(),
 //               },
 //             ],
-//             { session: mongoSession }
+//             {
+//               session: mongoSession,
+//             },
 //           );
 
 //           user = createdUsers[0];
 
-//           await CustomerProfile.create(
+//           const createdProfiles = await CustomerProfile.create(
 //             [
 //               {
 //                 userId: user._id,
+//                 isBlocked: false,
 //               },
 //             ],
-//             { session: mongoSession }
-//           );
-
-//           isNewUser = true;
-//         });
-//       } catch (createError) {
-//         if (createError.code !== 11000) {
-//           throw createError;
-//         }
-
-//         // Concurrent request may have created the customer.
-//         user = await User.findOne({
-//           mobile: verifiedMobile,
-//           firebase_uid: firebaseUid,
-//           user_type: "CUSTOMER",
-//           is_active: true,
-//         });
-
-//         if (!user || !user.role_id.equals(customerRole._id)) {
-//           return sendErrorResponse(
-//             res,
-//             409,
-//             "Account already exists or identity conflict detected.",
-//             "ACCOUNT_CREATION_CONFLICT"
-//           );
-//         }
-
-//         await CustomerProfile.updateOne(
-//           { userId: user._id },
-//           {
-//             $setOnInsert: {
-//               userId: user._id,
+//             {
+//               session: mongoSession,
 //             },
-//           },
-//           { upsert: true }
-//         );
+//           );
 
-//         isNewUser = false;
+//           customerProfile = createdProfiles[0];
+//         });
+
+//         isNewUser = true;
 //       } finally {
 //         await mongoSession.endSession();
 //       }
 //     }
 
 //     // ------------------------------------------------
-//     // CREATE APPLICATION SESSION
+//     // 9. CREATE USER SESSION
 //     // ------------------------------------------------
+
+//     const deviceId = req.body.device_id || req.body.deviceId || null;
+
+//     const deviceName = req.body.deviceName || "Web Browser";
+//     const platform = req.body?.platform || "WEB";
+
+//     const allowedPlatforms = ["WEB", "ANDROID", "IOS"];
+
+//     if (!allowedPlatforms.includes(platform)) {
+//       return res.status(400).json({
+//         success: false,
+//         message: "Invalid platform.",
+//       });
+//     }
 
 //     const sessionData = await createUserSession({
 //       user,
-//       platform: challenge.platform,
+//       platform,
 //       deviceId,
 //       deviceName,
 //     });
 
-//     // Web: refresh token in HttpOnly cookie.
-//     // Native app: refresh token returned for secure storage.
-//     if (challenge.platform === "WEB") {
-//       setRefreshCookie(
-//         res,
-//         sessionData.refreshToken,
-//         sessionData.expiresAt
-//       );
+//     // console.log("session data", sessionData);
+
+//     // ------------------------------------------------
+//     // 10. FETCH CUSTOMER ADDRESSES
+//     // ------------------------------------------------
+
+//     let addresses = [];
+//     let defaultAddress = null;
+
+//     if (user.user_type === "CUSTOMER" && customerProfile) {
+//       addresses = await CustomerAddress.find({
+//         customer_id: customerProfile._id,
+//       })
+//         .populate("city_id")
+//         .sort({
+//           is_default: -1,
+//           created_at: -1,
+//         })
+//         .lean();
+
+//       defaultAddress = addresses.find((address) => address.is_default) || null;
 //     }
 
-//     return res.status(200).json({
-//       success: true,
+//     // Determine next step according to user type.
+//     let nextStep;
+
+//     if (user.user_type === "ADMIN" || user.user_type === "SUPER_ADMIN") {
+//       nextStep = "ADMIN_DASHBOARD";
+//     } else {
+//       nextStep = isNewUser ? "PROFILE_REQUIRED" : "HOME";
+//     }
+
+//     // ------------------------------------------------
+//     // 11. SET REFRESH TOKEN COOKIE
+//     // ------------------------------------------------
+
+//     res.cookie("kaamdaar_refresh_token", sessionData.refreshToken, {
+//       httpOnly: true,
+//       secure: process.env.NODE_ENV === "production",
+//       sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
+//       path: "/api/v1/auth",
+//       maxAge: 30 * 24 * 60 * 60 * 1000,
+//     });
+
+//     // ------------------------------------------------
+//     // 12. SUCCESS RESPONSE
+//     // ------------------------------------------------
+
+//     return res.status(isNewUser ? 201 : 200).json({
+//       status: true,
+
 //       message: isNewUser
-//         ? "Account created successfully. Complete your profile."
+//         ? "Customer registered and verified successfully."
 //         : "Login successful.",
 
 //       data: {
 //         isNewUser,
 
-//         next_step: user.profile_completed
-//           ? "HOME"
-//           : "PROFILE_REQUIRED",
+//         next_step: nextStep,
 
 //         user: {
 //           id: user._id,
 //           name: user.name,
 //           mobile: user.mobile,
 //           email: user.email,
-//           user_type: user.user_type,
-//           mobile_verified: user.mobile_verified,
-//           email_verified: user.email_verified,
+//           role: user.user_type,
+//           profile_image: user.profile_image,
 //           profile_completed: user.profile_completed,
+//           mobile_verified: user.mobile_verified,
 //         },
 
-//         tokens: {
-//           accessToken: sessionData.accessToken,
+//         // Only customers have CustomerProfile.
+//         customerProfile: customerProfile
+//           ? {
+//               totalBookings: customerProfile.totalBookings,
+//               totalSpent: customerProfile.totalSpent,
+//               loyaltyPoints: customerProfile.loyaltyPoints,
+//               dateOfBirth: customerProfile.dateOfBirth,
+//               gender: customerProfile.gender,
+//               preferences: customerProfile.preferences,
+//               isBlocked: customerProfile.isBlocked,
+//             }
+//           : null,
 
-//           // Web clients should use the HttpOnly cookie.
-//           // Flutter should store this token in secure storage.
-//           ...(challenge.platform !== "WEB"
-//             ? { refreshToken: sessionData.refreshToken }
-//             : {}),
+//         addresses,
+//         defaultAddress,
 
-//           expiresIn: 900,
-//           refreshExpiresAt: sessionData.expiresAt,
+//         accessToken: sessionData.accessToken,
+
+//         session: {
+//           sessionId: sessionData.sessionId,
+//           expiresAt: sessionData.expiresAt,
 //         },
 //       },
 //     });
 //   } catch (error) {
-//     console.error(
-//       "Verify OTP error:",
-//       error.firebaseCode || error.message
-//     );
+//     console.error("Verify OTP Server Error:", error.message);
 
-//     if (error.code === 11000) {
-//       return sendErrorResponse(
-//         res,
-//         409,
-//         "Account already exists.",
-//         "DUPLICATE_ACCOUNT"
-//       );
-//     }
-
-//     return sendErrorResponse(
-//       res,
-//       500,
-//       "OTP verification failed. Please try again.",
-//       "OTP_VERIFICATION_FAILED"
-//     );
+//     return res.status(500).json({
+//       status: false,
+//       message: "Server Error: " + error.message,
+//     });
 //   }
 // };
 
 export const verifyOtpController = async (req, res) => {
   try {
-    let phone = String(req.body.phone || "")
-      .trim()
-      .replace(/\D/g, "");
+    // ------------------------------------------------
+    // 1. REQUEST VALIDATION
+    // ------------------------------------------------
 
-    console.log("phone", phone);
-
-    // Normalize Indian country code.
-    if (phone.length === 12 && phone.startsWith("91")) {
-      phone = phone.slice(2);
-    }
-    if (phone.length === 11 && phone.startsWith("0")) {
-      phone = phone.slice(1);
-    }
+    const phone = normalizeIndianPhone(req.body.phone);
 
     const { sessionInfo, code } = req.body;
+
+    const platform = String(req.body.platform || "WEB")
+      .trim()
+      .toUpperCase();
+
+    const deviceId = req.body.deviceId || req.body.device_id || null;
+
+    const deviceName = req.body.deviceName || null;
 
     const errors = {};
 
@@ -650,6 +808,24 @@ export const verifyOtpController = async (req, res) => {
       errors.code = "OTP code must be 6 digits.";
     }
 
+    if (!ALLOWED_PLATFORMS.includes(platform)) {
+      errors.platform = "Invalid session platform.";
+    }
+
+    if (
+      deviceId !== null &&
+      (typeof deviceId !== "string" || deviceId.length > 200)
+    ) {
+      errors.deviceId = "Invalid device ID.";
+    }
+
+    if (
+      deviceName !== null &&
+      (typeof deviceName !== "string" || deviceName.length > 150)
+    ) {
+      errors.deviceName = "Invalid device name.";
+    }
+
     if (Object.keys(errors).length > 0) {
       return res.status(422).json({
         status: false,
@@ -658,21 +834,26 @@ export const verifyOtpController = async (req, res) => {
       });
     }
 
+    const formattedPhone = `+91${phone}`;
+
     // ------------------------------------------------
-    // 2. FIREBASE API KEY
+    // 2. FIREBASE CONFIGURATION
     // ------------------------------------------------
 
     const apiKey = process.env.FIREBASE_API_KEY;
 
     if (!apiKey) {
+      console.error("FIREBASE_API_KEY is missing.");
+
       return res.status(500).json({
         status: false,
-        message: "Firebase API key configuration is missing.",
+        code: "FIREBASE_CONFIGURATION_ERROR",
+        message: "Authentication service is unavailable.",
       });
     }
 
     // ------------------------------------------------
-    // 3. VERIFY OTP THROUGH FIREBASE REST API
+    // 3. VERIFY OTP THROUGH FIREBASE
     // ------------------------------------------------
 
     let firebaseResult;
@@ -690,36 +871,24 @@ export const verifyOtpController = async (req, res) => {
       );
 
       firebaseResult = response.data;
-      // console.log("firebaseResult", firebaseResult);
     } catch (firebaseError) {
-      const firebaseErrorMessage = firebaseError.response?.data?.error?.message;
+      const firebaseErrorCode = firebaseError.response?.data?.error?.message;
 
       console.error(
-        "Firebase OTP Verification Error:",
-        firebaseErrorMessage || firebaseError.message,
+        "Firebase OTP verification failed:",
+        firebaseErrorCode || firebaseError.message,
       );
 
       return res.status(400).json({
         status: false,
-        message: "OTP Verification Failed",
-        error: firebaseErrorMessage || "Invalid or expired OTP.",
+        code: "OTP_VERIFICATION_FAILED",
+        message: "Invalid or expired OTP.",
       });
     }
 
     // ------------------------------------------------
-    // 4. VERIFY FIREBASE PHONE NUMBER
+    // 4. VERIFY FIREBASE RESPONSE
     // ------------------------------------------------
-
-    const firebasePhone = firebaseResult.phoneNumber;
-    const formattedPhone = `+91${phone}`;
-    // console.log("formatted phone", formattedPhone);
-
-    if (firebasePhone !== formattedPhone) {
-      return res.status(400).json({
-        status: false,
-        message: "Phone number mismatch with Firebase verification.",
-      });
-    }
 
     if (
       !firebaseResult?.idToken ||
@@ -728,40 +897,69 @@ export const verifyOtpController = async (req, res) => {
     ) {
       return res.status(401).json({
         status: false,
+        code: "FIREBASE_AUTH_FAILED",
         message: "Firebase authentication failed.",
       });
     }
 
-    // Verify Firebase identity token.
-    const decodedToken = await adminAuth.verifyIdToken(firebaseResult.idToken);
-
-    // console.log("decoded token", decodedToken);
-
-    if (
-      !decodedToken.uid ||
-      decodedToken.uid !== firebaseResult.localId ||
-      decodedToken.phone_number !== formattedPhone
-    ) {
+    if (firebaseResult.phoneNumber !== formattedPhone) {
       return res.status(401).json({
         status: false,
+        code: "PHONE_NUMBER_MISMATCH",
+        message: "Phone number does not match OTP verification.",
+      });
+    }
+
+    // ------------------------------------------------
+    // 5. VERIFY FIREBASE ID TOKEN
+    // ------------------------------------------------
+
+    let decodedToken;
+
+    try {
+      decodedToken = await adminAuth.verifyIdToken(firebaseResult.idToken);
+    } catch (firebaseError) {
+      console.error(
+        "Firebase ID token verification failed:",
+        firebaseError.message,
+      );
+
+      return res.status(401).json({
+        status: false,
+        code: "INVALID_FIREBASE_TOKEN",
         message: "Firebase identity verification failed.",
       });
     }
 
-    // 5. FIND OR CREATE USER
-    // ------------------------------------------------
-
     const firebaseUid = decodedToken.uid;
+
+    if (
+      !firebaseUid ||
+      firebaseUid !== firebaseResult.localId ||
+      decodedToken.phone_number !== formattedPhone
+    ) {
+      return res.status(401).json({
+        status: false,
+        code: "FIREBASE_IDENTITY_MISMATCH",
+        message: "Firebase identity verification failed.",
+      });
+    }
+
+    // ------------------------------------------------
+    // 6. FIND USER BY VERIFIED MOBILE NUMBER
+    // ------------------------------------------------
 
     let user = await User.findOne({
       mobile: formattedPhone,
     });
 
     let customerProfile = null;
+    let providerProfile = null;
+
     let isNewUser = false;
 
     // ------------------------------------------------
-    // 6. CHECK FIREBASE UID ALREADY LINKED
+    // 7. CHECK FIREBASE UID OWNERSHIP
     // ------------------------------------------------
 
     const firebaseUidUser = await User.findOne({
@@ -771,51 +969,59 @@ export const verifyOtpController = async (req, res) => {
     if (firebaseUidUser && firebaseUidUser.mobile !== formattedPhone) {
       return res.status(409).json({
         status: false,
+        code: "FIREBASE_ACCOUNT_ALREADY_LINKED",
         message: "Firebase account is already linked to another user.",
       });
     }
 
     // ------------------------------------------------
-    // 7. EXISTING USER LOGIN
+    // 8. EXISTING USER LOGIN
     // ------------------------------------------------
 
     if (user) {
-      // Allow only these user types through this web login API.
-      const allowedUserTypes = ["CUSTOMER", "ADMIN", "PROVIDER","SUPER_ADMIN"];
+      const allowedUserTypes = ["CUSTOMER", "PROVIDER", "ADMIN", "SUPER_ADMIN"];
 
       if (!allowedUserTypes.includes(user.user_type)) {
         return res.status(403).json({
           status: false,
-          message: "This account cannot log in through this application.",
+          code: "INVALID_USER_ROLE",
+          message: "This account cannot log in.",
         });
       }
 
-      // Check user account status.
+      // Account status check.
       if (user.account_status !== "ACTIVE") {
         return res.status(403).json({
           status: false,
+          code: "ACCOUNT_UNAVAILABLE",
           message: "Your account is unavailable. Please contact support.",
         });
       }
 
-      // Check existing Firebase UID.
+      // Prevent linking a different Firebase account.
       if (user.firebase_uid && user.firebase_uid !== firebaseUid) {
         return res.status(409).json({
           status: false,
+          code: "FIREBASE_UID_CONFLICT",
           message: "This mobile number is linked to another Firebase account.",
         });
       }
 
-      // Customer-specific profile handling.
+      // ----------------------------------------------
+      // CUSTOMER PROFILE
+      // ----------------------------------------------
+
       if (user.user_type === "CUSTOMER") {
         customerProfile = await CustomerProfile.findOne({
           userId: user._id,
         });
 
-        // Create missing customer profile if necessary.
+        // Recover missing profile for an existing customer.
         if (!customerProfile) {
           customerProfile = await CustomerProfile.findOneAndUpdate(
-            { userId: user._id },
+            {
+              userId: user._id,
+            },
             {
               $setOnInsert: {
                 userId: user._id,
@@ -825,20 +1031,69 @@ export const verifyOtpController = async (req, res) => {
               returnDocument : "after",
               upsert: true,
               setDefaultsOnInsert: true,
+              runValidators: true,
             },
           );
         }
 
-        // Check customer-specific blocking.
+        if (!customerProfile) {
+          return res.status(500).json({
+            status: false,
+            code: "CUSTOMER_PROFILE_ERROR",
+            message: "Unable to load customer profile.",
+          });
+        }
+
+        // Preserve existing customer blocking behaviour.
         if (customerProfile.isBlocked) {
           return res.status(403).json({
             status: false,
+            code: "CUSTOMER_BLOCKED",
             message: "Your customer account is blocked.",
           });
         }
       }
 
-      // Link Firebase UID if not already linked.
+      // ----------------------------------------------
+      // PROVIDER PROFILE
+      // ----------------------------------------------
+
+      if (user.user_type === "PROVIDER") {
+        providerProfile = await ProviderProfile.findOne({
+          userId: user._id,
+        });
+
+        // Providers must be created by admin.
+        // Never create ProviderProfile during OTP login.
+        if (!providerProfile) {
+          console.error(
+            "ProviderProfile missing for user:",
+            user._id.toString(),
+          );
+
+          return res.status(500).json({
+            status: false,
+            code: "PROVIDER_PROFILE_NOT_FOUND",
+            message:
+              "Provider profile is not configured. Please contact support.",
+          });
+        }
+
+        // Approval and KYC status do not block OTP login.
+        // Their statuses will be returned to the frontend.
+      }
+
+      // ----------------------------------------------
+      // ADMIN / SUPER_ADMIN
+      // ----------------------------------------------
+
+      // No AdminProfile model is used.
+      // User document is sufficient for these roles.
+
+      // ----------------------------------------------
+      // LINK FIREBASE UID AND UPDATE LOGIN
+      // ----------------------------------------------
+
       if (!user.firebase_uid) {
         user.firebase_uid = firebaseUid;
       }
@@ -850,18 +1105,21 @@ export const verifyOtpController = async (req, res) => {
     }
 
     // ------------------------------------------------
-    // 8. NEW CUSTOMER REGISTRATION
+    // 9. NEW CUSTOMER REGISTRATION
     // ------------------------------------------------
     else {
-      // Firebase UID should not already belong to another user.
+      // Existing Firebase UID must not be registered again.
       if (firebaseUidUser) {
         return res.status(409).json({
           status: false,
+          code: "FIREBASE_ACCOUNT_ALREADY_REGISTERED",
           message: "Firebase account is already registered.",
         });
       }
 
-      // Find CUSTOMER role.
+      // Only CUSTOMER can self-register.
+      // PROVIDER, ADMIN and SUPER_ADMIN must already exist.
+
       const customerRole = await Role.findOne({
         role_name: "CUSTOMER",
       });
@@ -869,11 +1127,12 @@ export const verifyOtpController = async (req, res) => {
       if (!customerRole) {
         return res.status(500).json({
           status: false,
+          code: "CUSTOMER_ROLE_NOT_CONFIGURED",
           message: "Customer role is not configured.",
         });
       }
 
-      // User and CustomerProfile must be created together.
+      // Create User and CustomerProfile atomically.
       const mongoSession = await mongoose.startSession();
 
       try {
@@ -920,34 +1179,18 @@ export const verifyOtpController = async (req, res) => {
     }
 
     // ------------------------------------------------
-    // 9. CREATE USER SESSION
+    // 10. CREATE APPLICATION SESSION
     // ------------------------------------------------
-
-    const deviceId = req.body.device_id || req.body.deviceId || null;
-
-    const deviceName = req.body.deviceName || "Web Browser";
-    const platform = req.body?.platform || "WEB";
-
-    const allowedPlatforms = ["WEB", "ANDROID", "IOS"];
-
-    if (!allowedPlatforms.includes(platform)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid platform.",
-      });
-    }
 
     const sessionData = await createUserSession({
       user,
       platform,
       deviceId,
-      deviceName,
+      deviceName: deviceName || (platform === "WEB" ? "Web Browser" : null),
     });
 
-    // console.log("session data", sessionData);
-
     // ------------------------------------------------
-    // 10. FETCH CUSTOMER ADDRESSES
+    // 11. FETCH CUSTOMER ADDRESSES
     // ------------------------------------------------
 
     let addresses = [];
@@ -967,30 +1210,40 @@ export const verifyOtpController = async (req, res) => {
       defaultAddress = addresses.find((address) => address.is_default) || null;
     }
 
-    // Determine next step according to user type.
     let nextStep;
 
-    if (user.user_type === "ADMIN" || user.user_type === "SUPER_ADMIN") {
-      nextStep = "ADMIN_DASHBOARD";
-    } else {
-      nextStep = isNewUser ? "PROFILE_REQUIRED" : "HOME";
+    switch (user.user_type) {
+      case "CUSTOMER":
+        nextStep = isNewUser ? "PROFILE_REQUIRED" : "HOME";
+        break;
+
+      case "PROVIDER":
+        nextStep = "PROVIDER_DASHBOARD";
+        break;
+
+      case "ADMIN":
+      case "SUPER_ADMIN":
+        nextStep = "ADMIN_DASHBOARD";
+        break;
+
+      default:
+        nextStep = "HOME";
     }
 
-    // ------------------------------------------------
-    // 11. SET REFRESH TOKEN COOKIE
-    // ------------------------------------------------
+    const isProduction = process.env.NODE_ENV === "production";
 
-    res.cookie("kaamdaar_refresh_token", sessionData.refreshToken, {
+    const cookieMaxAge = Math.max(
+      0,
+      new Date(sessionData.expiresAt).getTime() - Date.now(),
+    );
+
+    res.cookie(REFRESH_COOKIE_NAME, sessionData.refreshToken, {
       httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
+      secure: isProduction,
+      sameSite: isProduction ? "none" : "lax",
       path: "/api/v1/auth",
-      maxAge: 30 * 24 * 60 * 60 * 1000,
+      maxAge: cookieMaxAge,
     });
-
-    // ------------------------------------------------
-    // 12. SUCCESS RESPONSE
-    // ------------------------------------------------
 
     return res.status(isNewUser ? 201 : 200).json({
       status: true,
@@ -1008,25 +1261,22 @@ export const verifyOtpController = async (req, res) => {
           id: user._id,
           name: user.name,
           mobile: user.mobile,
-          email: user.email,
-          role: user.user_type,
+          email: user.email || null,
+          user_type: user.user_type,
           profile_image: user.profile_image,
           profile_completed: user.profile_completed,
           mobile_verified: user.mobile_verified,
+          email_verified: user.email_verified,
+          language: user.language,
+          account_status: user.account_status,
         },
 
-        // Only customers have CustomerProfile.
-        customerProfile: customerProfile
-          ? {
-              totalBookings: customerProfile.totalBookings,
-              totalSpent: customerProfile.totalSpent,
-              loyaltyPoints: customerProfile.loyaltyPoints,
-              dateOfBirth: customerProfile.dateOfBirth,
-              gender: customerProfile.gender,
-              preferences: customerProfile.preferences,
-              isBlocked: customerProfile.isBlocked,
-            }
-          : null,
+        customerProfile: serializeCustomerProfile(customerProfile),
+
+        providerProfile: serializeProviderProfile(providerProfile),
+
+        // No AdminProfile model in Kaamdaar.
+        adminProfile: null,
 
         addresses,
         defaultAddress,
@@ -1040,11 +1290,21 @@ export const verifyOtpController = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Verify OTP Server Error:", error.message);
+    console.error("Verify OTP Controller Error:", error);
+
+    // Handle duplicate unique-index conflicts.
+    if (error.code === 11000) {
+      return res.status(409).json({
+        status: false,
+        code: "DUPLICATE_ACCOUNT_DATA",
+        message: "Account information already exists. Please try again.",
+      });
+    }
 
     return res.status(500).json({
       status: false,
-      message: "Server Error: " + error.message,
+      code: "OTP_LOGIN_FAILED",
+      message: "Unable to complete login. Please try again later.",
     });
   }
 };
@@ -1091,7 +1351,7 @@ export const refreshTokenController = async (req, res) => {
     const tokens = await rotateRefreshToken(refreshToken.trim(), platform);
 
     // 4. WEB: store new refresh token in HttpOnly cookie
-    if (platform === "WEB"){
+    if (platform === "WEB") {
       setRefreshCookie(res, tokens.refreshToken, tokens.expiresAt);
     }
 

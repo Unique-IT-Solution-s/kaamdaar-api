@@ -90,7 +90,7 @@ export const createUserSession = async ({
   const session = createdSessions[0];
 
   try {
-    const accessToken = generateAccessToken(user, session._id);
+    const accessToken = await generateAccessToken(user, session._id);
 
     return {
       sessionId: session._id,
@@ -99,10 +99,18 @@ export const createUserSession = async ({
       expiresAt,
     };
   } catch (error) {
-    // Remove session if access-token generation fails.
-    await UserSession.deleteOne({
-      _id: session._id,
-    });
+    // Cleanup using the same MongoDB transaction, when provided.
+    try {
+      await UserSession.deleteOne(
+        { _id: session._id },
+        mongoSession ? { session: mongoSession } : {},
+      );
+    } catch (cleanupError) {
+      console.error(
+        "Failed to clean up session after access-token generation failure:",
+        cleanupError.message,
+      );
+    }
 
     throw error;
   }
@@ -123,6 +131,10 @@ export const rotateRefreshToken = async (refreshToken, platform) => {
 
   const oldHash = hashToken(refreshToken);
   const now = new Date();
+
+  if (!ALLOWED_PLATFORMS.includes(platform)) {
+    throw new Error("Invalid session platform.");
+  }
 
   // Find an active, unexpired session.
   const session = await UserSession.findOne({
@@ -233,7 +245,7 @@ export const revokeUserSession = async (refreshToken) => {
       },
     },
     {
-      returnDocument : "after"
+      returnDocument: "after",
     },
   );
 

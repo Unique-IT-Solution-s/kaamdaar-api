@@ -73,7 +73,7 @@ export const updateProviderAvailability = async (req, res) => {
           },
         },
         {
-          new: true,
+          returnDocument : "after",
           projection: {
             _id: 1,
             is_online: 1,
