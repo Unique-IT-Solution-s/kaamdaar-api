@@ -4,10 +4,6 @@ import { startProviderMatching } from "../../../services/matching/providerMatchi
 
 export const findProvidersForBooking = async (req, res) => {
   try {
-    // =========================================
-    // 1. AUTHENTICATION & AUTHORIZATION CHECK
-    // =========================================
-
     if (req.user?.role !== "CUSTOMER") {
       return res.status(403).json({
         success: false,
@@ -17,7 +13,6 @@ export const findProvidersForBooking = async (req, res) => {
     }
 
     const customerId = req.user?.id;
-
     if (!mongoose.isObjectIdOrHexString(customerId)) {
       return res.status(401).json({
         success: false,
@@ -26,12 +21,7 @@ export const findProvidersForBooking = async (req, res) => {
       });
     }
 
-    // =========================================
-    // 2. REQUEST PARAMETER VALIDATION
-    // =========================================
-
     const { bookingId } = req.params;
-
     if (!mongoose.isObjectIdOrHexString(bookingId)) {
       return res.status(400).json({
         success: false,
@@ -42,7 +32,6 @@ export const findProvidersForBooking = async (req, res) => {
 
     // =========================================
     // 3. SOCKET.IO AVAILABILITY CHECK
-    // =========================================
 
     const io = req.app.get("io");
 
@@ -65,10 +54,6 @@ export const findProvidersForBooking = async (req, res) => {
       io,
     });
 
-    // =========================================
-    // 5. SUCCESS RESPONSE
-    // =========================================
-
     return res.status(202).json({
       success: true,
       code: "PROVIDER_SEARCH_STARTED",
@@ -76,10 +61,6 @@ export const findProvidersForBooking = async (req, res) => {
       data: result,
     });
   } catch (error) {
-    // =========================================
-    // 6. ERROR HANDLING
-    // =========================================
-
     // Use error.code when available, otherwise fall back to error.message.
     const errorCode = error.code || error.message;
 

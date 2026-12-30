@@ -104,7 +104,7 @@ export const authenticateUser = async (req, res, next) => {
       user,
     };
 
-    next();
+    return next();
   } catch (error) {
     if (error.name === "TokenExpiredError") {
       return res.status(401).json({

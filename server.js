@@ -29,9 +29,10 @@ const app = express();
 
 const port = process.env.PORT || 4000;
 
-// ========================================
+console.log("Backend process ID:", process.pid);
+
+// =========================
 // 1. EXPRESS MIDDLEWARE
-// ========================================
 
 app.use(helmet());
 
@@ -45,10 +46,6 @@ app.use(
 app.use(express.json());
 app.use(cookieParser());
 
-// ========================================
-// 2. HEALTH CHECK API
-// ========================================
-
 app.get("/", (req, res) => {
   return res.status(200).json({
     success: true,
@@ -56,9 +53,8 @@ app.get("/", (req, res) => {
   });
 });
 
-// ========================================
+// ===============
 // 3. API ROUTES
-// ========================================
 
 app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/auth", customerAuthRoutes);
@@ -77,12 +73,14 @@ app.use("/api/v1/location", locationRoutes);
 app.use("/api/v1/provider", providerRoutes);
 
 // =======================
-// 4. CREATE HTTP SERVER
+// CREATE HTTP SERVER
+// =======================
 
 const httpServer = createServer(app);
 
-// =========================
-// 5. INITIALIZE SOCKET.IO
+// =======================
+// INITIALIZE SOCKET.IO
+// =======================
 
 const io = new Server(httpServer, {
   cors: {
@@ -91,58 +89,81 @@ const io = new Server(httpServer, {
   },
 });
 
-// Make Socket.IO accessible inside controllers.
-// Usage: req.app.get("io")
 app.set("io", io);
 
-// ========================================
-// 6. SOCKET.IO AUTHENTICATION
-// ========================================
+// =======================
+// ENGINE.IO DIAGNOSTICS
+// =======================
+
+io.engine.on("connection", (engineSocket) => {
+  console.log("ENGINE.IO CONNECTION ESTABLISHED:", {
+    sid: engineSocket.id,
+    transport: engineSocket.transport.name,
+    remoteAddress: engineSocket.request.socket.remoteAddress,
+  });
+
+  engineSocket.on("close", (reason) => {
+    console.log("ENGINE.IO CONNECTION CLOSED:", {
+      sid: engineSocket.id,
+      reason,
+    });
+  });
+
+  engineSocket.on("error", (error) => {
+    console.error("ENGINE.IO SOCKET ERROR:", {
+      sid: engineSocket.id,
+      message: error.message,
+    });
+  });
+});
+
+io.engine.on("connection_error", (err) => {
+  console.error("ENGINE.IO CONNECTION ERROR:", {
+    code: err.code,
+    message: err.message,
+    context: err.context,
+  });
+});
+
+// =======================
+// SOCKET AUTHENTICATION
+// Register only ONCE
+// =======================
 
 io.use(socketAuthenticateUser);
 
-// ========================================
-// 7. SOCKET.IO CONNECTION
-// ========================================
+// =======================
+// SOCKET CONNECTION
+// =======================
 
 io.on("connection", async (socket) => {
-  try {
-    const user = socket.data.user;
+  const user = socket.data.user;
 
-    // Ensure authenticated identity exists.
-    if (!user?.id || !user?.role) {
+  console.log("SOCKET CONNECTED:", {
+    socketId: socket.id,
+    userId: user?.id,
+    role: user?.role,
+    transport: socket.conn.transport.name,
+  });
+
+  try {
+    if (!user?.id || !user?.role || !user?.sessionId) {
+      console.error("SOCKET IDENTITY MISSING");
       socket.disconnect(true);
       return;
     }
 
-    const userId = user.id;
-    const role = user.role;
+    const { id: userId, role, sessionId } = user;
 
-    // Each authenticated session gets its own private room.
-    const sessionRoom = `session:${user.sessionId}`;
-
+    // Join authenticated session room
+    const sessionRoom = `session:${sessionId}`;
     await socket.join(sessionRoom);
 
-    console.log("Socket connected:", {
-      socketId: socket.id,
-      userId,
-      role,
-    });
-
-    // ====================================
-    // CUSTOMER CONNECTION
-    // ====================================
-
+    // CUSTOMER
     if (role === "CUSTOMER") {
       const room = `customer_${userId}`;
 
       await socket.join(room);
-
-      console.log("Socket joined room:", {
-        userId,
-        role,
-        room,
-      });
 
       socket.emit("customer:connected", {
         success: true,
@@ -151,19 +172,11 @@ io.on("connection", async (socket) => {
       });
     }
 
-    // ====================================
-    // PROVIDER CONNECTION
-    // ====================================
+    // PROVIDER
     else if (role === "PROVIDER") {
       const room = `provider:${userId}`;
 
       await socket.join(room);
-
-      console.log("Socket joined room:", {
-        userId,
-        role,
-        room,
-      });
 
       socket.emit("provider:connected", {
         success: true,
@@ -172,43 +185,32 @@ io.on("connection", async (socket) => {
       });
     }
 
-    // ====================================
-    // ADMIN / SUPER_ADMIN CONNECTION
-    // ====================================
+    // ADMIN / SUPER_ADMIN
     else if (["ADMIN", "SUPER_ADMIN"].includes(role)) {
       const room = "admin-dashboard";
 
       await socket.join(room);
-
-      console.log("Socket joined room:", {
-        userId,
-        role,
-        room,
-      });
 
       socket.emit("admin:connected", {
         success: true,
         message: "Connected to admin dashboard successfully.",
         room,
       });
-    }
-
-    // ====================================
-    // UNKNOWN ROLE
-    // ====================================
-    else {
-      console.warn("Unauthorized socket role:", role);
-
+    } else {
+      console.warn("UNAUTHORIZED SOCKET ROLE:", role);
       socket.disconnect(true);
       return;
     }
 
-    // ====================================
-    // SOCKET DISCONNECTION
-    // ====================================
+    console.log("SOCKET ROOM JOINED:", {
+      socketId: socket.id,
+      userId,
+      role,
+      sessionRoom,
+    });
 
     socket.on("disconnect", (reason) => {
-      console.log("Socket disconnected:", {
+      console.log("SOCKET DISCONNECTED:", {
         socketId: socket.id,
         userId,
         role,
@@ -216,31 +218,26 @@ io.on("connection", async (socket) => {
       });
     });
   } catch (error) {
-    console.error("Socket connection error:", error);
-
+    console.error("SOCKET CONNECTION HANDLER ERROR:", error);
     socket.disconnect(true);
   }
 });
 
-// ========================================
-// 8. START SERVER
-// ========================================
+// =======================
+// START SERVER
+// =======================
 
 const startServer = async () => {
   try {
-    // Connect MongoDB before starting the server.
     await connectDb();
 
-    // Start HTTP server with Socket.IO.
     httpServer.listen(port, "0.0.0.0", () => {
       console.log(`Server running on port ${port}`);
       console.log("Socket.IO server is ready");
       console.log(`Local API: http://localhost:${port}`);
-      console.log(`Network API: http://YOUR_MAC_IP:${port}`);
     });
   } catch (error) {
     console.error("Server startup failed:", error);
-
     process.exit(1);
   }
 };
