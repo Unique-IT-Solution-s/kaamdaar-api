@@ -34,6 +34,29 @@ const getCustomerRoom = (customerId) => `customer_${customerId}`;
 
 const getProviderRoom = (providerId) => `provider:${providerId}`;
 
+// NEW LOGGING: Consistent log prefixes.
+const logMatching = (...args) => {
+  console.info("[MATCHING]", ...args);
+};
+
+const logSocket = (...args) => {
+  console.info("[SOCKET]", ...args);
+};
+
+const logMatchingWarning = (...args) => {
+  console.warn("[MATCHING]", ...args);
+};
+
+const logSocketError = (...args) => {
+  console.error("[SOCKET]", ...args);
+};
+
+// NEW LOGGING: Check locally connected sockets in a room.
+// This is diagnostic information, not proof of browser delivery.
+const getLocalRoomSocketCount = (io, room) => {
+  return io?.sockets?.adapter?.rooms?.get(room)?.size ?? 0;
+};
+
 const emitToCustomer = (io, customerId, event, payload) => {
   io.to(getCustomerRoom(customerId)).emit(event, payload);
 };
@@ -51,7 +74,7 @@ const getCurrentBookingState = async (bookingId, searchId) => {
     _id: bookingId,
     "matching.search_id": searchId,
   })
-    .select("_id customer_id provider_id booking_status matching")
+    .select("_id customer_id provider_id booking_status matching service_snapshot sub_service_snapshot")
     .lean();
 };
 
@@ -193,6 +216,7 @@ const createOffersForRound = async ({
   customerId,
   h3K,
   providers,
+  searchId,
 }) => {
   if (!providers.length) {
     return {
@@ -226,6 +250,15 @@ const createOffersForRound = async ({
     created_by: customerId,
   }));
 
+  // NEW LOGGING: Start of offer persistence.
+  logMatching("CREATING BOOKING OFFERS", {
+    bookingId: normalizeId(bookingId),
+    searchId,
+    h3K,
+    providersToOffer: documents.length,
+    providerIds: documents.map((doc) => normalizeId(doc.provider_id)),
+  });
+
   try {
     await BookingOffer.insertMany(documents, {
       ordered: false,
@@ -236,12 +269,27 @@ const createOffersForRound = async ({
       error.writeErrors?.some((item) => item.code === 11000);
 
     if (!hasDuplicateKeyError) {
+      console.error("[MATCHING] Booking offer insertion failed:", {
+        bookingId: normalizeId(bookingId),
+        searchId,
+        h3K,
+        error: error.message,
+      });
+
       throw error;
     }
 
     if (error.writeErrors?.some((item) => item.code !== 11000)) {
       throw error;
     }
+
+    // Duplicate-key errors may occur when an offer already exists.
+    logMatchingWarning("Duplicate booking offer detected.", {
+      bookingId: normalizeId(bookingId),
+      searchId,
+      h3K,
+      message: error.message,
+    });
   }
 
   const offers = await BookingOffer.find({
@@ -253,6 +301,12 @@ const createOffersForRound = async ({
   }).lean();
 
   if (!offers.length) {
+    logMatchingWarning("No persisted offers found after insertion.", {
+      bookingId: normalizeId(bookingId),
+      searchId,
+      h3K,
+    });
+
     return {
       offers: [],
       expiresAt: null,
@@ -270,6 +324,20 @@ const createOffersForRound = async ({
   if (!sameExpiry) {
     throw new Error("INCONSISTENT_OFFER_EXPIRY");
   }
+
+  // NEW LOGGING: Confirm persisted offers.
+  logMatching("BOOKING OFFERS PERSISTED", {
+    bookingId: normalizeId(bookingId),
+    searchId,
+    h3K,
+    persistedOfferCount: offers.length,
+    pendingOfferCount: offers.filter(
+      (offer) => offer.offer_status === "PENDING",
+    ).length,
+    offerIds: offers.map((offer) => normalizeId(offer._id)),
+    providerIds: offers.map((offer) => normalizeId(offer.provider_id)),
+    expiresAt: new Date(persistedExpiry).toISOString(),
+  });
 
   return {
     offers,
@@ -295,13 +363,17 @@ const notifyProviders = ({
   );
 
   for (const provider of providers) {
-    const offer = offerMap.get(normalizeId(provider.providerId));
+    const providerId = normalizeId(provider.providerId);
+
+    const offer = offerMap.get(providerId);
 
     if (!offer || offer.offer_status !== "PENDING") {
       continue;
     }
 
-    emitToProvider(io, provider.providerId, "booking_offer", {
+    const room = getProviderRoom(providerId);
+
+    const payload = {
       offerId: normalizeId(offer._id),
       bookingId: normalizeId(booking._id),
 
@@ -316,7 +388,41 @@ const notifyProviders = ({
       acceptanceWindowSeconds: OFFER_ACCEPTANCE_WINDOW_SECONDS,
 
       expiresAt: expiresAt.toISOString(),
-    });
+    };
+
+    try {
+      const connectedSocketIds = [
+        ...(io.sockets.adapter.rooms.get(room) || []),
+      ];
+
+      console.log("[SOCKET] PROVIDER ROOM BEFORE EMIT:", {
+        providerId,
+        room,
+        connectedSocketCount: connectedSocketIds.length,
+        connectedSocketIds,
+      });
+
+      emitToProvider(io, providerId, "booking_offer", payload);
+
+      console.log("[SOCKET] BOOKING OFFER EMITTED:", {
+        event: "booking_offer",
+        bookingId: normalizeId(booking._id),
+        offerId: normalizeId(offer._id),
+        providerId,
+        room,
+        connectedSocketCount: connectedSocketIds.length,
+        emission: "SUCCESS",
+      });
+    } catch (error) {
+      logSocketError("BOOKING OFFER EMISSION FAILED", {
+        event: "booking_offer",
+        bookingId: normalizeId(booking._id),
+        offerId: normalizeId(offer._id),
+        providerId,
+        room,
+        error: error.message,
+      });
+    }
   }
 };
 
@@ -581,6 +687,14 @@ const runMatchingProcess = async ({
   maxSearchK,
 }) => {
   try {
+    logMatching("MATCHING WORKER STARTED", {
+      bookingId: normalizeId(bookingId),
+      customerId: normalizeId(customerId),
+      searchId,
+      maxSearchK,
+      maxSearchRadiusKm: MAX_SEARCH_RADIUS_KM,
+    });
+
     emitToCustomer(io, customerId, "provider_search_started", {
       bookingId: normalizeId(bookingId),
       searchId,
@@ -596,6 +710,12 @@ const runMatchingProcess = async ({
       });
 
       if (shouldStop) {
+        logMatching("MATCHING STOPPED", {
+          bookingId: normalizeId(bookingId),
+          searchId,
+          reason: "BOOKING_STATE_CHANGED",
+        });
+
         return;
       }
 
@@ -607,6 +727,12 @@ const runMatchingProcess = async ({
       });
 
       if (!progressUpdate.modifiedCount) {
+        logMatchingWarning("Matching progress was not updated.", {
+          bookingId: normalizeId(bookingId),
+          searchId,
+          h3K,
+        });
+
         return;
       }
 
@@ -626,7 +752,19 @@ const runMatchingProcess = async ({
 
       const providers = result.providers || [];
 
+      // ==========================================
+      // NEW LOGGING: STEP 1 - ELIGIBLE PROVIDERS
+      // ==========================================
+
       if (!providers.length) {
+        logMatching("NO ELIGIBLE PROVIDERS FOUND", {
+          bookingId: normalizeId(bookingId),
+          searchId,
+          h3K,
+          eligibleProviderCount: 0,
+          message: `No eligible providers in H3 ring K=${h3K}.`,
+        });
+
         emitToCustomer(io, customerId, "provider_search_round_empty", {
           bookingId: normalizeId(bookingId),
           searchId,
@@ -637,9 +775,26 @@ const runMatchingProcess = async ({
         continue;
       }
 
+      // NEW LOGGING: Eligible providers found.
+      logMatching("ELIGIBLE PROVIDERS FOUND", {
+        bookingId: normalizeId(bookingId),
+        searchId,
+        h3K,
+        eligibleProviderCount: providers.length,
+        providers: providers.map((provider) => ({
+          providerId: normalizeId(provider.providerId),
+          distanceKm: provider.distanceKm,
+        })),
+      });
+
+      // ==========================================
+      // STEP 2 - CREATE BOOKING OFFERS
+      // ==========================================
+
       const { offers, expiresAt } = await createOffersForRound({
         bookingId,
         customerId,
+        searchId,
         h3K,
         providers,
       });
@@ -649,6 +804,13 @@ const runMatchingProcess = async ({
       );
 
       if (!pendingOffers.length) {
+        logMatchingWarning("No pending offers available to notify.", {
+          bookingId: normalizeId(bookingId),
+          searchId,
+          h3K,
+          persistedOfferCount: offers.length,
+        });
+
         continue;
       }
 
@@ -662,8 +824,18 @@ const runMatchingProcess = async ({
       const booking = await getCurrentBookingState(bookingId, searchId);
 
       if (!isMatchingActive(booking)) {
+        logMatching("Matching stopped before provider notification.", {
+          bookingId: normalizeId(bookingId),
+          searchId,
+          h3K,
+        });
+
         return;
       }
+
+      // ==========================================
+      // STEP 3 - EMIT BOOKING OFFER TO PROVIDERS
+      // ==========================================
 
       notifyProviders({
         io,
@@ -688,6 +860,14 @@ const runMatchingProcess = async ({
           ),
         ),
         expiresAt,
+      });
+
+      logMatching("PROVIDER OFFER ROUND STARTED", {
+        bookingId: normalizeId(bookingId),
+        searchId,
+        h3K,
+        notifiedProviderCount: pendingOffers.length,
+        expiresAt: expiresAt.toISOString(),
       });
 
       const windowCompleted = await waitForOfferWindow({
@@ -736,8 +916,19 @@ const runMatchingProcess = async ({
       customerId,
       searchId,
     });
+
+    logMatching("MATCHING PROCESS COMPLETED", {
+      bookingId: normalizeId(bookingId),
+      searchId,
+    });
   } catch (error) {
     console.error("Provider matching process failed:", error);
+
+    logMatchingWarning("MATCHING PROCESS FAILED", {
+      bookingId: normalizeId(bookingId),
+      searchId,
+      error: error.message,
+    });
 
     try {
       const failedBooking = await Booking.findOneAndUpdate(
@@ -827,6 +1018,16 @@ export const startProviderMatching = async ({ bookingId, customerId, io }) => {
     customerId,
     searchId,
     maxSearchK,
+  });
+
+  // NEW LOGGING: Matching successfully started.
+  logMatching("MATCHING REQUEST ACCEPTED", {
+    bookingId: normalizeId(bookingId),
+    customerId: normalizeId(customerId),
+    searchId,
+    maxSearchK,
+    maxSearchRadiusKm: MAX_SEARCH_RADIUS_KM,
+    acceptanceWindowSeconds: OFFER_ACCEPTANCE_WINDOW_SECONDS,
   });
 
   setImmediate(() => {

@@ -74,13 +74,11 @@ app.use("/api/v1/provider", providerRoutes);
 
 // =======================
 // CREATE HTTP SERVER
-// =======================
 
 const httpServer = createServer(app);
 
 // =======================
 // INITIALIZE SOCKET.IO
-// =======================
 
 const io = new Server(httpServer, {
   cors: {
@@ -93,7 +91,6 @@ app.set("io", io);
 
 // =======================
 // ENGINE.IO DIAGNOSTICS
-// =======================
 
 io.engine.on("connection", (engineSocket) => {
   console.log("ENGINE.IO CONNECTION ESTABLISHED:", {
@@ -182,6 +179,14 @@ io.on("connection", async (socket) => {
         success: true,
         message: "Provider connected successfully.",
         room,
+      });
+
+      console.log("PROVIDER ROOM JOIN VERIFIED:", {
+        socketId: socket.id,
+        userId,
+        expectedRoom: room,
+        joinedRooms: [...socket.rooms],
+        roomSocketCount: io.sockets.adapter.rooms.get(room)?.size ?? 0,
       });
     }
 
