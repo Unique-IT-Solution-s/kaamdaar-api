@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 
 import Booking from "../../models/Booking.js";
-import BookingOffer from "../../models/BookingOffer.js";
+import BookingOffer, {
+  OFFER_ACCEPTANCE_WINDOW_MS,
+  OFFER_ACCEPTANCE_WINDOW_SECONDS,
+} from "../../models/BookingOffer.js";
 
 import {
   MAX_SEARCH_RADIUS_KM,
@@ -14,9 +17,6 @@ import { calculateMaxSearchK } from "../h3.service.js";
 /* =========================================
    1. MATCHING CONFIGURATION
 ========================================= */
-
-const OFFER_ACCEPTANCE_WINDOW_MS = 60 * 1000;
-const OFFER_ACCEPTANCE_WINDOW_SECONDS = 60;
 
 const MATCHING_POLL_INTERVAL_MS = 1000;
 
@@ -34,7 +34,7 @@ const getCustomerRoom = (customerId) => `customer_${customerId}`;
 
 const getProviderRoom = (providerId) => `provider:${providerId}`;
 
-// NEW LOGGING: Consistent log prefixes.
+// Consistent log prefixes.
 const logMatching = (...args) => {
   console.info("[MATCHING]", ...args);
 };
@@ -51,7 +51,7 @@ const logSocketError = (...args) => {
   console.error("[SOCKET]", ...args);
 };
 
-// NEW LOGGING: Check locally connected sockets in a room.
+// Check locally connected sockets in a room.
 // This is diagnostic information, not proof of browser delivery.
 const getLocalRoomSocketCount = (io, room) => {
   return io?.sockets?.adapter?.rooms?.get(room)?.size ?? 0;
@@ -74,7 +74,9 @@ const getCurrentBookingState = async (bookingId, searchId) => {
     _id: bookingId,
     "matching.search_id": searchId,
   })
-    .select("_id customer_id provider_id booking_status matching service_snapshot sub_service_snapshot")
+    .select(
+      "_id customer_id provider_id booking_status matching service_snapshot sub_service_snapshot",
+    )
     .lean();
 };
 
@@ -99,6 +101,9 @@ const isMatchingActive = (booking) => {
  * - previous matching status is COMPLETED
  *
  * RUNNING and ASSIGNED are not retryable.
+ *
+ * Uses an update pipeline so a null matching object
+ * is safely converted into an object before merging.
  */
 
 const acquireMatchingLock = async ({
@@ -124,21 +129,32 @@ const acquireMatchingLock = async ({
         { "matching.status": "COMPLETED" },
       ],
     },
-    {
-      $set: {
-        "matching.search_id": searchId,
-        "matching.status": "RUNNING",
-        "matching.current_h3_k": 0,
-        "matching.max_search_k": maxSearchK,
-        "matching.next_round_at": now,
-        "matching.started_at": now,
-        "matching.completed_at": null,
-        "matching.failure_reason": null,
+    [
+      {
+        $set: {
+          matching: {
+            $mergeObjects: [
+              { $ifNull: ["$matching", {}] },
+              {
+                $literal: {
+                  search_id: searchId,
+                  status: "RUNNING",
+                  current_h3_k: 0,
+                  max_search_k: maxSearchK,
+                  next_round_at: now,
+                  started_at: now,
+                  completed_at: null,
+                  failure_reason: null,
+                },
+              },
+            ],
+          },
+        },
       },
-    },
+    ],
     {
       returnDocument: "after",
-      runValidators: true,
+      updatePipeline: true,
     },
   ).lean();
 
@@ -225,11 +241,52 @@ const createOffersForRound = async ({
     };
   }
 
+  /*
+   * The schema has a unique index on:
+   *
+   * { booking_id: 1, provider_id: 1 }
+   *
+   * A provider must not receive another offer
+   * for the same booking in a later H3 round.
+   */
+
+  const providerIds = providers.map((provider) => provider.providerId);
+
+  const previouslyOffered = await BookingOffer.find({
+    booking_id: bookingId,
+    provider_id: { $in: providerIds },
+  })
+    .select("provider_id")
+    .lean();
+
+  const previouslyOfferedIds = new Set(
+    previouslyOffered.map((offer) => normalizeId(offer.provider_id)),
+  );
+
+  const newProviders = providers.filter(
+    (provider) => !previouslyOfferedIds.has(normalizeId(provider.providerId)),
+  );
+
+  if (!newProviders.length) {
+    logMatching("ALL ELIGIBLE PROVIDERS ALREADY OFFERED", {
+      bookingId: normalizeId(bookingId),
+      searchId,
+      h3K,
+      eligibleProviderCount: providers.length,
+      previouslyOfferedProviderCount: previouslyOffered.length,
+    });
+
+    return {
+      offers: [],
+      expiresAt: null,
+    };
+  }
+
   const offeredAt = new Date();
 
   const expiresAt = new Date(offeredAt.getTime() + OFFER_ACCEPTANCE_WINDOW_MS);
 
-  const documents = providers.map((provider) => ({
+  const documents = newProviders.map((provider) => ({
     booking_id: bookingId,
     provider_id: provider.providerId,
 
@@ -250,7 +307,7 @@ const createOffersForRound = async ({
     created_by: customerId,
   }));
 
-  // NEW LOGGING: Start of offer persistence.
+  // Start of offer persistence.
   logMatching("CREATING BOOKING OFFERS", {
     bookingId: normalizeId(bookingId),
     searchId,
@@ -295,7 +352,7 @@ const createOffersForRound = async ({
   const offers = await BookingOffer.find({
     booking_id: bookingId,
     provider_id: {
-      $in: providers.map((provider) => provider.providerId),
+      $in: newProviders.map((provider) => provider.providerId),
     },
     search_round: h3K,
   }).lean();
@@ -325,7 +382,7 @@ const createOffersForRound = async ({
     throw new Error("INCONSISTENT_OFFER_EXPIRY");
   }
 
-  // NEW LOGGING: Confirm persisted offers.
+  // Confirm persisted offers.
   logMatching("BOOKING OFFERS PERSISTED", {
     bookingId: normalizeId(bookingId),
     searchId,
@@ -391,26 +448,28 @@ const notifyProviders = ({
     };
 
     try {
+      const connectedSocketCount = getLocalRoomSocketCount(io, room);
+
       const connectedSocketIds = [
-        ...(io.sockets.adapter.rooms.get(room) || []),
+        ...(io?.sockets?.adapter?.rooms?.get(room) || []),
       ];
 
-      console.log("[SOCKET] PROVIDER ROOM BEFORE EMIT:", {
+      logSocket("PROVIDER ROOM BEFORE EMIT:", {
         providerId,
         room,
-        connectedSocketCount: connectedSocketIds.length,
+        connectedSocketCount,
         connectedSocketIds,
       });
 
       emitToProvider(io, providerId, "booking_offer", payload);
 
-      console.log("[SOCKET] BOOKING OFFER EMITTED:", {
+      logSocket("BOOKING OFFER EMITTED:", {
         event: "booking_offer",
         bookingId: normalizeId(booking._id),
         offerId: normalizeId(offer._id),
         providerId,
         room,
-        connectedSocketCount: connectedSocketIds.length,
+        connectedSocketCount,
         emission: "SUCCESS",
       });
     } catch (error) {
@@ -752,9 +811,9 @@ const runMatchingProcess = async ({
 
       const providers = result.providers || [];
 
-      // ==========================================
-      // NEW LOGGING: STEP 1 - ELIGIBLE PROVIDERS
-      // ==========================================
+      /* ======================================
+         STEP 1 - ELIGIBLE PROVIDERS
+      ====================================== */
 
       if (!providers.length) {
         logMatching("NO ELIGIBLE PROVIDERS FOUND", {
@@ -775,7 +834,6 @@ const runMatchingProcess = async ({
         continue;
       }
 
-      // NEW LOGGING: Eligible providers found.
       logMatching("ELIGIBLE PROVIDERS FOUND", {
         bookingId: normalizeId(bookingId),
         searchId,
@@ -787,9 +845,9 @@ const runMatchingProcess = async ({
         })),
       });
 
-      // ==========================================
-      // STEP 2 - CREATE BOOKING OFFERS
-      // ==========================================
+      /* ======================================
+         STEP 2 - CREATE BOOKING OFFERS
+      ====================================== */
 
       const { offers, expiresAt } = await createOffersForRound({
         bookingId,
@@ -833,9 +891,9 @@ const runMatchingProcess = async ({
         return;
       }
 
-      // ==========================================
-      // STEP 3 - EMIT BOOKING OFFER TO PROVIDERS
-      // ==========================================
+      /* ======================================
+         STEP 3 - EMIT BOOKING OFFER TO PROVIDERS
+      ====================================== */
 
       notifyProviders({
         io,
@@ -1020,7 +1078,6 @@ export const startProviderMatching = async ({ bookingId, customerId, io }) => {
     maxSearchK,
   });
 
-  // NEW LOGGING: Matching successfully started.
   logMatching("MATCHING REQUEST ACCEPTED", {
     bookingId: normalizeId(bookingId),
     customerId: normalizeId(customerId),

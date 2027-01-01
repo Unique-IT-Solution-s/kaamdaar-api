@@ -1,4 +1,3 @@
-
 import mongoose from "mongoose";
 
 import Booking from "../../models/Booking.js";
@@ -63,13 +62,7 @@ const isFreshLocation = (updatedAt, now) => {
   return age >= 0 && age <= LOCATION_FRESHNESS_MS;
 };
 
-const emptyOffersResponse = (
-  res,
-  page,
-  limit,
-  code,
-  message,
-) => {
+const emptyOffersResponse = (res, page, limit, code, message) => {
   return res.status(200).json({
     success: true,
     code,
@@ -84,15 +77,10 @@ const emptyOffersResponse = (
   });
 };
 
-// ===================================
-// 1. GET PROVIDER BOOKING OFFERS
-
 export const getProviderBookingOffers = async (req, res) => {
   try {
     const providerId = req.user?.id;
-    if (
-      !providerId || !mongoose.isObjectIdOrHexString(providerId)
-    ) {
+    if (!providerId || !mongoose.isObjectIdOrHexString(providerId)) {
       return res.status(401).json({
         success: false,
         code: "INVALID_AUTH_SESSION",
@@ -100,19 +88,13 @@ export const getProviderBookingOffers = async (req, res) => {
       });
     }
 
-    // -------------------------
-    // PAGINATION VALIDATION
-
     const { page = "1", limit = "10" } = req.query;
     const isValidPositiveInteger = (value) =>
       typeof value === "string" &&
       /^[1-9]\d*$/.test(value) &&
       Number.isSafeInteger(Number(value));
 
-    if (
-      !isValidPositiveInteger(page) ||
-      !isValidPositiveInteger(limit)
-    ) {
+    if (!isValidPositiveInteger(page) || !isValidPositiveInteger(limit)) {
       return res.status(400).json({
         success: false,
         code: "INVALID_PAGINATION",
@@ -140,9 +122,6 @@ export const getProviderBookingOffers = async (req, res) => {
         message: "Pagination values are too large.",
       });
     }
-
-    // ---------------------
-    // PROVIDER PROFILE
 
     const providerProfile = await ProviderProfile.findOne({
       userId: providerId,
@@ -200,9 +179,8 @@ export const getProviderBookingOffers = async (req, res) => {
       );
     }
 
-    // -----------------------------------------------
+    // --------------------
     // LOCATION VALIDATION
-    // -----------------------------------------------
 
     if (
       !isValidCoordinates(providerProfile.current_location) ||
@@ -219,9 +197,7 @@ export const getProviderBookingOffers = async (req, res) => {
 
     const now = new Date();
 
-    if (
-      !isFreshLocation(providerProfile.location_updated_at, now)
-    ) {
+    if (!isFreshLocation(providerProfile.location_updated_at, now)) {
       return emptyOffersResponse(
         res,
         pageNumber,
@@ -266,19 +242,13 @@ export const getProviderBookingOffers = async (req, res) => {
                   $and: [
                     { $eq: ["$_id", "$$bookingId"] },
                     {
-                      $eq: [
-                        "$booking_status",
-                        "SEARCHING_PROVIDER",
-                      ],
+                      $eq: ["$booking_status", "SEARCHING_PROVIDER"],
                     },
                     {
-                      $eq: [
-                        { $ifNull: ["$provider_id", null] },
-                        null,
-                      ],
+                      $eq: [{ $ifNull: ["$provider_id", null] }, null],
                     },
                     {
-                      $eq: ["$booking_type", "INSTANT"],
+                      $in: ["$booking_type", ["INSTANT", "SCHEDULED"]],
                     },
                   ],
                 },
@@ -288,12 +258,15 @@ export const getProviderBookingOffers = async (req, res) => {
             {
               $project: {
                 booking_number: 1,
+                customer_id: 1,
                 service_snapshot: 1,
                 sub_service_snapshot: 1,
+                address_snapshot: 1,
                 booking_type: 1,
                 scheduled_at: 1,
                 timezone: 1,
                 pricing: 1,
+                special_instructions: 1,
               },
             },
           ],
@@ -323,6 +296,47 @@ export const getProviderBookingOffers = async (req, res) => {
               $limit: limitNumber,
             },
 
+            // CUSTOMER DETAILS LOOKUP
+            {
+              $lookup: {
+                from: User.collection.name,
+
+                let: {
+                  customerId: "$booking.customer_id",
+                },
+
+                pipeline: [
+                  {
+                    $match: {
+                      $expr: {
+                        $eq: ["$_id", "$$customerId"],
+                      },
+
+                      user_type: "CUSTOMER",
+                    },
+                  },
+
+                  {
+                    $project: {
+                      _id: 1,
+                      name: 1,
+                      profile_image: 1,
+                    },
+                  },
+                ],
+
+                as: "customer",
+              },
+            },
+
+            {
+              $unwind: {
+                path: "$customer",
+                preserveNullAndEmptyArrays: true,
+              },
+            },
+
+            // FINAL OFFER RESPONSE
             {
               $project: {
                 _id: 0,
@@ -331,18 +345,54 @@ export const getProviderBookingOffers = async (req, res) => {
                 booking_id: "$booking._id",
                 booking_number: "$booking.booking_number",
 
-                service_name: {
-                  $ifNull: [
-                    "$booking.service_snapshot.service_name",
-                    null,
-                  ],
+                customer: {
+                  customer_id: "$customer._id",
+
+                  name: {
+                    $ifNull: ["$customer.name", "Customer"],
+                  },
+
+                  profile_image: {
+                    $ifNull: ["$customer.profile_image", null],
+                  },
                 },
 
-                subservice_name: {
-                  $ifNull: [
-                    "$booking.sub_service_snapshot.subservice_name",
-                    null,
-                  ],
+                service: {
+                  category_name: {
+                    $ifNull: ["$booking.service_snapshot.category_name", null],
+                  },
+
+                  service_name: {
+                    $ifNull: ["$booking.service_snapshot.service_name", null],
+                  },
+
+                  subservice_name: {
+                    $ifNull: [
+                      "$booking.sub_service_snapshot.subservice_name",
+                      null,
+                    ],
+                  },
+
+                  estimated_duration_minutes: {
+                    $ifNull: [
+                      "$booking.sub_service_snapshot.estimated_duration_minutes",
+                      "$booking.service_snapshot.estimated_duration_minutes",
+                    ],
+                  },
+                },
+
+                address: {
+                  label: "$booking.address_snapshot.label",
+                  recipient_name: "$booking.address_snapshot.recipient_name",
+                  address_line1: "$booking.address_snapshot.address_line1",
+                  address_line2: "$booking.address_snapshot.address_line2",
+                  landmark: "$booking.address_snapshot.landmark",
+                  city: "$booking.address_snapshot.city",
+                  state: "$booking.address_snapshot.state",
+                  postal_code: "$booking.address_snapshot.postal_code",
+                  post_office: "$booking.address_snapshot.post_office",
+                  latitude: "$booking.address_snapshot.latitude",
+                  longitude: "$booking.address_snapshot.longitude",
                 },
 
                 distance_km: {
@@ -358,23 +408,52 @@ export const getProviderBookingOffers = async (req, res) => {
                 scheduled_at: "$booking.scheduled_at",
                 timezone: "$booking.timezone",
 
-                estimated_amount: {
-                  $ifNull: [
-                    "$booking.pricing.total_amount",
+                special_instructions: {
+                  $ifNull: ["$booking.special_instructions", null],
+                },
+
+                total_amount_paise: {
+                  $ifNull: ["$booking.pricing.total_amount", null],
+                },
+
+                total_amount: {
+                  $cond: [
+                    {
+                      $isNumber: "$booking.pricing.total_amount",
+                    },
+
+                    {
+                      $divide: ["$booking.pricing.total_amount", 100],
+                    },
+
+                    null,
+                  ],
+                },
+
+                provider_earning_paise: {
+                  $ifNull: ["$booking.pricing.provider_earning", null],
+                },
+
+                provider_earning: {
+                  $cond: [
+                    {
+                      $isNumber: "$booking.pricing.provider_earning",
+                    },
+
+                    {
+                      $divide: ["$booking.pricing.provider_earning", 100],
+                    },
+
                     null,
                   ],
                 },
 
                 currency: {
-                  $ifNull: [
-                    "$booking.pricing.currency",
-                    "INR",
-                  ],
+                  $ifNull: ["$booking.pricing.currency", "INR"],
                 },
 
                 search_round: 1,
                 h3_k: 1,
-
                 offered_at: 1,
                 expires_at: 1,
               },
@@ -385,10 +464,12 @@ export const getProviderBookingOffers = async (req, res) => {
     ]);
 
     const totalOffers = results[0]?.metadata[0]?.total ?? 0;
+
     const offers = results[0]?.offers ?? [];
 
     return res.status(200).json({
       success: true,
+
       code: "PROVIDER_BOOKING_OFFERS_FETCHED",
 
       message:
@@ -424,10 +505,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
   const providerId = req.user?.id;
   const { offerId } = req.params;
 
-  if (
-    !providerId ||
-    !mongoose.isObjectIdOrHexString(providerId)
-  ) {
+  if (!providerId || !mongoose.isObjectIdOrHexString(providerId)) {
     return res.status(401).json({
       success: false,
       code: "UNAUTHORIZED",
@@ -447,10 +525,11 @@ export const acceptProviderBookingOffer = async (req, res) => {
 
   let acceptedBooking = null;
   let acceptedOffer = null;
-  let cancelledProviderIds = [];
+  let cancelledOffers = [];
 
   try {
     const providerObjectId = new mongoose.Types.ObjectId(providerId);
+
     const offerObjectId = new mongoose.Types.ObjectId(offerId);
 
     session = await mongoose.startSession();
@@ -459,13 +538,11 @@ export const acceptProviderBookingOffer = async (req, res) => {
       // Reset values if MongoDB retries the transaction callback.
       acceptedBooking = null;
       acceptedOffer = null;
-      cancelledProviderIds = [];
+      cancelledOffers = [];
 
       const now = new Date();
 
-      const locationCutoff = new Date(
-        now.getTime() - LOCATION_FRESHNESS_MS,
-      );
+      const locationCutoff = new Date(now.getTime() - LOCATION_FRESHNESS_MS);
 
       // ---------------------------------------------
       // VERIFY PROVIDER ACCOUNT
@@ -517,7 +594,9 @@ export const acceptProviderBookingOffer = async (req, res) => {
         _id: existingOffer.booking_id,
         booking_status: "SEARCHING_PROVIDER",
         provider_id: null,
-        booking_type: "INSTANT",
+        booking_type: {
+          $in: ["INSTANT", "SCHEDULED"],
+        },
       })
         .session(session)
         .lean();
@@ -590,8 +669,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
       const hasSubService =
         Array.isArray(providerProfile.sub_service_ids) &&
         providerProfile.sub_service_ids.some(
-          (id) =>
-            id.toString() === booking.sub_service_id?.toString(),
+          (id) => id.toString() === booking.sub_service_id?.toString(),
         );
 
       if (!hasSubService) {
@@ -605,6 +683,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
       // Verify service area. City and pincode must belong
       // to the same service-area entry.
       const bookingCityId = booking.address_snapshot?.city_id;
+
       const bookingPincodeId = booking.address_snapshot?.pincode_id;
 
       const hasServiceArea =
@@ -650,12 +729,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
         );
       }
 
-      if (
-        !isFreshLocation(
-          providerProfile.location_updated_at,
-          now,
-        )
-      ) {
+      if (!isFreshLocation(providerProfile.location_updated_at, now)) {
         throw new OfferAcceptanceError(
           "PROVIDER_LOCATION_STALE",
           "Your location is outdated. Please refresh your location.",
@@ -674,12 +748,14 @@ export const acceptProviderBookingOffer = async (req, res) => {
           offer_status: "PENDING",
           expires_at: { $gt: now },
         },
+
         {
           $set: {
             offer_status: "ACCEPTED",
             responded_at: now,
           },
         },
+
         {
           returnDocument: "after",
           session,
@@ -724,6 +800,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
           current_h3_index: providerProfile.current_h3_index,
 
           service_ids: booking.service_id,
+
           sub_service_ids: booking.sub_service_id,
 
           service_areas: {
@@ -733,12 +810,14 @@ export const acceptProviderBookingOffer = async (req, res) => {
             },
           },
         },
+
         {
           $set: {
             active_booking_id: claimedOffer.booking_id,
             is_accepting_bookings: false,
           },
         },
+
         {
           returnDocument: "after",
           session,
@@ -764,8 +843,11 @@ export const acceptProviderBookingOffer = async (req, res) => {
           _id: claimedOffer.booking_id,
           booking_status: "SEARCHING_PROVIDER",
           provider_id: null,
-          booking_type: "INSTANT",
+          booking_type: {
+            $in: ["INSTANT", "SCHEDULED"],
+          },
         },
+
         {
           $set: {
             provider_id: providerObjectId,
@@ -797,6 +879,7 @@ export const acceptProviderBookingOffer = async (req, res) => {
             },
           },
         },
+
         {
           returnDocument: "after",
           runValidators: true,
@@ -821,17 +904,14 @@ export const acceptProviderBookingOffer = async (req, res) => {
         _id: { $ne: claimedOffer._id },
         offer_status: "PENDING",
       })
-        .select("provider_id")
+        .select("_id provider_id")
         .session(session)
         .lean();
 
-      cancelledProviderIds = [
-        ...new Set(
-          competingOffers.map((offer) =>
-            offer.provider_id.toString(),
-          ),
-        ),
-      ];
+      cancelledOffers = competingOffers.map((offer) => ({
+        offerId: offer._id,
+        providerId: offer.provider_id.toString(),
+      }));
 
       await BookingOffer.updateMany(
         {
@@ -839,14 +919,15 @@ export const acceptProviderBookingOffer = async (req, res) => {
           _id: { $ne: claimedOffer._id },
           offer_status: "PENDING",
         },
+
         {
           $set: {
             offer_status: "CANCELLED",
-            cancellation_reason:
-              "BOOKING_ASSIGNED_TO_ANOTHER_PROVIDER",
+            cancellation_reason: "BOOKING_ASSIGNED_TO_ANOTHER_PROVIDER",
             responded_at: now,
           },
         },
+
         {
           session,
         },
@@ -875,20 +956,18 @@ export const acceptProviderBookingOffer = async (req, res) => {
           },
         );
 
-        io.to(`provider:${providerId}`).emit(
-          "booking_offer_accepted",
-          {
-            offerId: acceptedOffer._id,
-            bookingId: acceptedBooking._id,
-            bookingNumber: acceptedBooking.booking_number,
-            bookingStatus: acceptedBooking.booking_status,
-          },
-        );
+        io.to(`provider:${providerId}`).emit("booking_offer_accepted", {
+          offerId: acceptedOffer._id,
+          bookingId: acceptedBooking._id,
+          bookingNumber: acceptedBooking.booking_number,
+          bookingStatus: acceptedBooking.booking_status,
+        });
 
-        for (const competingProviderId of cancelledProviderIds) {
-          io.to(`provider:${competingProviderId}`).emit(
+        for (const competingOffer of cancelledOffers) {
+          io.to(`provider:${competingOffer.providerId}`).emit(
             "booking_offer_closed",
             {
+              offerId: competingOffer.offerId,
               bookingId: acceptedBooking._id,
               reason: "BOOKING_ASSIGNED_TO_ANOTHER_PROVIDER",
             },
@@ -952,10 +1031,7 @@ export const rejectProviderBookingOffer = async (req, res) => {
   const providerId = req.user?.id;
   const { offerId } = req.params;
 
-  if (
-    !providerId ||
-    !mongoose.isObjectIdOrHexString(providerId)
-  ) {
+  if (!providerId || !mongoose.isObjectIdOrHexString(providerId)) {
     return res.status(401).json({
       success: false,
       code: "UNAUTHORIZED",
@@ -989,6 +1065,7 @@ export const rejectProviderBookingOffer = async (req, res) => {
   }
 
   const requestBody = body ?? {};
+
   const allowedFields = ["rejection_reason"];
 
   const unexpectedFields = Object.keys(requestBody).filter(
@@ -1006,12 +1083,7 @@ export const rejectProviderBookingOffer = async (req, res) => {
 
   let rejectionReason = null;
 
-  if (
-    Object.prototype.hasOwnProperty.call(
-      requestBody,
-      "rejection_reason",
-    )
-  ) {
+  if (Object.prototype.hasOwnProperty.call(requestBody, "rejection_reason")) {
     if (typeof requestBody.rejection_reason !== "string") {
       return res.status(400).json({
         success: false,
@@ -1038,6 +1110,7 @@ export const rejectProviderBookingOffer = async (req, res) => {
 
   try {
     const providerObjectId = new mongoose.Types.ObjectId(providerId);
+
     const offerObjectId = new mongoose.Types.ObjectId(offerId);
 
     session = await mongoose.startSession();
@@ -1106,7 +1179,9 @@ export const rejectProviderBookingOffer = async (req, res) => {
         _id: existingOffer.booking_id,
         booking_status: "SEARCHING_PROVIDER",
         provider_id: null,
-        booking_type: "INSTANT",
+        booking_type: {
+          $in: ["INSTANT", "SCHEDULED"],
+        },
       })
         .select("_id booking_status booking_type")
         .session(session)
@@ -1115,7 +1190,7 @@ export const rejectProviderBookingOffer = async (req, res) => {
       if (!booking) {
         throw new OfferRejectionError(
           "BOOKING_NO_LONGER_AVAILABLE",
-          "This instant booking is no longer available for provider responses.",
+          "This booking is no longer available for provider responses.",
           409,
         );
       }
@@ -1134,6 +1209,7 @@ export const rejectProviderBookingOffer = async (req, res) => {
           offer_status: "PENDING",
           expires_at: { $gt: responseAt },
         },
+
         {
           $set: {
             offer_status: "REJECTED",
@@ -1141,6 +1217,7 @@ export const rejectProviderBookingOffer = async (req, res) => {
             rejection_reason: rejectionReason,
           },
         },
+
         {
           returnDocument: "after",
           runValidators: true,

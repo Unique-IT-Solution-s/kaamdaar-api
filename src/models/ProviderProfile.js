@@ -581,6 +581,7 @@ providerProfileSchema.index({
   "kyc.status": 1,
   is_online: 1,
   is_accepting_bookings: 1,
+  active_booking_id : 1
 });
 
 // Live GPS location.
